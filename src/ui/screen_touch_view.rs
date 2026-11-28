@@ -1,4 +1,4 @@
-//! Screen & Touch Manager hub: Wireless Screen (tablet as a screen) and Display Rotation & Touch.
+//! Screen & Touch Manager hub: Kiosk Mode, In-Page Controls, Wireless Screen (tablet as a screen) and Display Rotation with Touch Fix.
 use super::helpers::{esc, page_shell};
 use super::{Page, Win};
 use crate::core::i18n::tr;
@@ -22,9 +22,11 @@ impl ScreenTouchView {
         let g = adw::PreferencesGroup::new();
         main.append(&g);
         type Open = fn(&Win);
-        let items: [(&str, &str, &str, Open); 2] = [
+        let items: [(&str, &str, &str, Open); 4] = [
+            ("Kiosk Mode", "Fullscreen browser, kiosk screens and scenes.", "view-fullscreen-symbolic", |w| w.open_kiosk_page()),
+            ("In-Page Controls", "Power, restart, board config and light buttons in the Autodarts page.", "application-x-addon-symbolic", |w| w.open_inpage_controls_page()),
             ("Wireless Screen", "Use an Android or iOS tablet as a wireless screen.", "network-wireless-symbolic", |w| w.open_wireless_screen_page()),
-            ("Display Rotation & Touch", "Per-display rotation and touch calibration.", "screen-touch-symbolic", |w| w.open_rotation_page()),
+            ("Display Rotation with Touch Fix", "Rotate displays; the touchscreen stays aligned in every orientation.", "screen-touch-symbolic", |w| w.open_rotation_page()),
         ];
         for (t, s, icon, open) in items {
             let r = adw::ActionRow::new();

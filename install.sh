@@ -62,12 +62,7 @@ chmod +x "${SCRIPT_DIR}/suit-launch.sh"
 echo "[3/4] Generating desktop and menu launchers..."
 "${SCRIPT_DIR}/target/release/suit" create-launcher
 
-# 4. Display & touch autostart and the switchable shell extensions (disabled, discovered at next login)
-if [ -f "$HOME/.suit_rotation_config.json" ]; then
-    echo "  - Synchronizing display & touch autostart..."
-    "${SCRIPT_DIR}/target/release/suit" ensure-autostart || \
-        echo "  ! Warning: could not synchronize display autostart. Launch SUIT once to retry automatically."
-fi
+# 4. The switchable shell extensions (disabled, discovered at next login)
 "${SCRIPT_DIR}/target/release/suit" install-extensions || \
     echo "  ! Warning: could not pre-install the SUIT shell extensions. Launch SUIT once to retry automatically."
 

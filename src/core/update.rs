@@ -124,17 +124,13 @@ pub fn apply_update(project: Option<&Path>) -> (bool, String) {
     ensure_dependencies();
     ensure_autodarts_service();
     ensure_camera_keeper();
-    ensure_display_autostart();
+    super::display::migrate_legacy();
     (true, "SUIT updated successfully.".into())
 }
 
 /// Migrate old camera watchers; keep the camera keeper unit on this checkout.
 pub fn ensure_camera_keeper() {
     super::hbvcal::service::heal();
-}
-
-pub fn ensure_display_autostart() {
-    super::display::ensure_autostart();
 }
 
 /// Pre-install the switchable SUIT shell extensions (disabled) so GNOME Shell discovers them at the next login.

@@ -1,9 +1,13 @@
-//! Chrome native messaging host for the kiosk extension (`suit kiosk-host`): power off, reboot, exit kiosk
-//! and dartboard light control. Messages are 4-byte native-endian length + JSON on stdin/stdout.
+//! Chrome native messaging host for the kiosk extensions (`suit kiosk-host`): power off, reboot, exit kiosk
+//! and dartboard light control for the In-Page Controls; for a kiosk screen's SUIT Kiosk Screen extension, a
+//! port that stays open and carries the page to show. Messages are 4-byte native-endian length + JSON on
+//! stdin/stdout.
+use super::kiosk_screens;
 use super::light;
 use super::util::run;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
+use std::time::Duration;
 
 const BROWSER_PATTERN: &str = "(chromium|chrome|firefox).*(--kiosk|play.autodarts.com)";
 
@@ -30,6 +34,18 @@ fn run_cmd(cmd: &[&str]) -> (i32, String) {
     (r.code, r.stderr)
 }
 
+/// Close the kiosk browsers; the kiosk screens' browsers only with `screens_too`.
+fn close_browsers(screens_too: bool) {
+    for pid in run(&["pgrep", "-f", BROWSER_PATTERN], Some(5)).stdout.lines().filter_map(|l| l.trim().parse::<i32>().ok()) {
+        if !screens_too && kiosk_screens::screen_of_cmdline(&kiosk_screens::cmdline(pid)).is_some() {
+            continue;
+        }
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+}
+
 fn power(action: &str) -> Value {
     let cmds: [Vec<&str>; 3] = [
         vec!["systemctl", action, "-i", "--no-ask-password", "--no-block"],
@@ -41,7 +57,7 @@ fn power(action: &str) -> Value {
         let (code, err) = run_cmd(c);
         if code == 0 {
             // Terminate kiosk browser after signaling shutdown
-            run_cmd(&["pkill", "-TERM", "-f", BROWSER_PATTERN]);
+            close_browsers(true);
             return json!({"status": "ok", "action": action});
         }
         last = if err.trim().is_empty() { format!("exit code {}", code) } else { err };
@@ -56,7 +72,11 @@ pub fn handle_action(action: &str) -> Value {
     match action {
         "poweroff" | "reboot" => power(action),
         "exit_kiosk" => {
-            run_cmd(&["pkill", "-TERM", "-f", BROWSER_PATTERN]);
+            // the main screen's kiosk is a kiosk screen browser: close the one that asked
+            if let Some(id) = own_screen() {
+                kiosk_screens::close_own(&id);
+            }
+            close_browsers(false);
             json!({"status": "ok", "action": "exit_kiosk"})
         }
         "ping" => json!({"status": "ok", "action": "ping", "message": "SUIT Kiosk Host ready"}),
@@ -81,13 +101,70 @@ pub fn handle_action(action: &str) -> Value {
     }
 }
 
+/// The kiosk screen whose browser started this host: the nearest ancestor with a kiosk screen profile.
+fn own_screen() -> Option<String> {
+    let mut pid = std::os::unix::process::parent_id() as i32;
+    for _ in 0..4 {
+        if let Some(id) = kiosk_screens::screen_of_cmdline(&kiosk_screens::cmdline(pid)) {
+            return Some(id);
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid)).ok()?;
+        // pid (comm) state ppid ...: comm may hold spaces, so count from the last ')'
+        pid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+    }
+    None
+}
+
+/// Send the screen its page whenever the kiosk screens config asks for another one.
+fn watch_screen(id: String) {
+    std::thread::spawn(move || {
+        let path = kiosk_screens::config_path();
+        let mut stamp = None;
+        loop {
+            let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if now != stamp {
+                stamp = now;
+                let cfg = kiosk_screens::load();
+                let want = cfg.page(&id);
+                if cfg.screen(&id).is_some() && kiosk_screens::shown_page(&id).as_deref() != Some(want.as_str()) {
+                    log::info!("Kiosk screen {}: showing {}", id, want);
+                    if send_message(&json!({"action": "navigate", "url": want})).is_err() {
+                        return;
+                    }
+                    kiosk_screens::set_shown_page(&id, &want);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    });
+}
+
 pub fn main() -> i32 {
     log::info!("SUIT Kiosk Host started (PID {})", std::process::id());
+    let mut marker = None;
     while let Some(msg) = read_message() {
         let action = msg["action"].as_str().unwrap_or("");
-        if send_message(&handle_action(action)).is_err() {
+        let reply = if action == "screen_hello" {
+            match own_screen() {
+                Some(id) if marker.is_none() => {
+                    let m = kiosk_screens::runtime_dir().join(format!("{}.host", id));
+                    let _ = super::util::write_file(&m, &std::process::id().to_string());
+                    marker = Some(m);
+                    watch_screen(id.clone());
+                    json!({"status": "ok", "action": "screen_hello", "screen": id})
+                }
+                Some(id) => json!({"status": "ok", "action": "screen_hello", "screen": id}),
+                None => json!({"status": "error", "error": "not a kiosk screen browser"}),
+            }
+        } else {
+            handle_action(action)
+        };
+        if send_message(&reply).is_err() {
             break;
         }
+    }
+    if let Some(m) = marker {
+        let _ = std::fs::remove_file(m);
     }
     log::info!("SUIT Kiosk Host exiting (PID {})", std::process::id());
     0

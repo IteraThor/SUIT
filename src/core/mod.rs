@@ -18,6 +18,7 @@ pub mod desktop;
 pub mod display;
 pub mod kiosk;
 pub mod kiosk_host;
+pub mod kiosk_screens;
 pub mod light;
 pub mod keyring;
 pub mod boot;

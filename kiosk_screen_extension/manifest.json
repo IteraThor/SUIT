@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "SUIT Kiosk Screen",
+  "version": "1.0.0",
+  "description": "Lets SUIT switch the page shown on a kiosk screen.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwm86VuzLxPtgm2IQBvwrqa2c/vKLYrCs4HVcJpaBQT6d3T6qh8iLUHLPnxUpFWdZRD9FyzBp3rAvJ8fAnAqztw8699Hx6ampfUFE0ZLh6vADnQk9IfSFKl/zJFk7uprAppn42xU4BTynTSc0xj2j3bpoAwO9ixxQYTYOp6MJSGmLJ5meWfaSkAazM8VpA0UHtnEv3NAloaKbifsDzyO/AWv/3DKEtAno+PT59KgINkbP60YmY2b8zaOJeNFsIMYf/d+c4R6fM0yYJyeiJfe+khi3cdFjAtq+3TXIRWxhoB38sJfy9VUBCDMD6vT8w3tm8cRrTjRw4fdTkaQbGmwFRQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}

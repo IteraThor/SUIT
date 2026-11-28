@@ -343,11 +343,200 @@ fn greeter_layout_puts_real_monitor_first() {
     use crate::core::display::{Mode, PhysMonitor};
     use crate::core::wireless_screen::{greeter_layout, Config};
     let mode = Mode { id: "m".into(), w: 1920, h: 1200, rate: 59.95, preferred: true };
-    let mon = PhysMonitor { connector: "HDMI-3".into(), vendor: "RTK".into(), product: "ANMITE".into(), serial: "0x1".into(), current: Some(mode.clone()), modes: vec![mode] };
+    let mon = PhysMonitor { connector: "HDMI-3".into(), vendor: "RTK".into(), product: "ANMITE".into(), serial: "0x1".into(), display_name: String::new(), current: Some(mode.clone()), modes: vec![mode] };
     let cfg = Config { width: 2160, height: 1620, connector: "HDMI-A-2".into(), ..Config::default() };
     let x = greeter_layout(&cfg, &[&mon]).unwrap();
     assert!(x.find("<connector>HDMI-3").unwrap() < x.find("<connector>HDMI-2").unwrap());
     assert_eq!(x.matches("<primary>yes</primary>").count(), 1);
     assert!(x.contains("<x>1920</x>") && x.contains("<rate>59.959</rate>"), "{}", x);
     assert!(greeter_layout(&cfg, &[]).is_none());
+}
+
+fn test_monitor(c: &str, product: &str, w: i32, h: i32) -> crate::core::display::PhysMonitor {
+    let mode = crate::core::display::Mode { id: format!("{}x{}", w, h), w, h, rate: 60.0, preferred: true };
+    crate::core::display::PhysMonitor { connector: c.into(), vendor: "V".into(), product: product.into(), serial: "1".into(), display_name: String::new(), current: Some(mode.clone()), modes: vec![mode] }
+}
+
+#[test]
+fn rotation_keeps_layout_connected() {
+    use crate::core::display::{rotated_layout, LogicalConfig, LogicalMonitor, MutterState};
+    let lm = |c: &str, x, y, trans| LogicalMonitor { x, y, scale: 1.0, trans, primary: c == "A", monitors: vec![c.into()] };
+    let pos = |l: Vec<LogicalConfig>| l.iter().map(|l| (l.0, l.1, l.3)).collect::<Vec<_>>();
+    // A 1920x1080 left of B 1280x800
+    let st = MutterState { serial: 1, monitors: vec![test_monitor("A", "A", 1920, 1080), test_monitor("B", "B", 1280, 800)], logical: vec![lm("A", 0, 0, 0), lm("B", 1920, 0, 0)], logical_layout: true };
+    assert_eq!(pos(rotated_layout(&st, "A", 1).unwrap()), vec![(0, 0, 1), (1080, 0, 0)]);
+    assert_eq!(pos(rotated_layout(&st, "B", 3).unwrap()), vec![(0, 0, 0), (1920, 0, 3)]);
+    assert_eq!(pos(rotated_layout(&st, "A", 2).unwrap()), vec![(0, 0, 2), (1920, 0, 0)]);
+    // back from portrait
+    let st2 = MutterState { logical: vec![lm("A", 0, 0, 1), lm("B", 1080, 0, 0)], ..st.clone() };
+    assert_eq!(pos(rotated_layout(&st2, "A", 0).unwrap()), vec![(0, 0, 0), (1920, 0, 0)]);
+    // stacked, A at scale 2 (960x540 logical) above B
+    let st3 = MutterState { logical: vec![LogicalMonitor { scale: 2.0, ..lm("A", 0, 0, 0) }, lm("B", 0, 540, 0)], ..st.clone() };
+    assert_eq!(pos(rotated_layout(&st3, "A", 3).unwrap()), vec![(0, 0, 3), (0, 960, 0)]);
+    // physical layout mode ignores the scale
+    let st4 = MutterState { logical_layout: false, logical: vec![LogicalMonitor { scale: 2.0, ..lm("A", 0, 0, 0) }, lm("B", 0, 1080, 0)], ..st.clone() };
+    assert_eq!(pos(rotated_layout(&st4, "A", 3).unwrap()), vec![(0, 0, 3), (0, 1920, 0)]);
+    assert!(rotated_layout(&st, "C", 1).is_none());
+}
+
+#[test]
+fn touchscreen_follows_its_display() {
+    use crate::core::display::{output_of, tied_monitor};
+    let mons = vec![test_monitor("DP-1", "ANMITE", 1920, 1200), test_monitor("HDMI-1", "Other", 1920, 1080)];
+    let out = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(output_of(&mons[0]), out(&["V", "ANMITE", "1", "DP-1"]));
+    assert_eq!(tied_monitor(&out(&["V", "Other", "1"]), &mons).unwrap().connector, "HDMI-1");
+    // the connector does not matter for a single match (the display moved to another port) ...
+    assert_eq!(tied_monitor(&out(&["V", "ANMITE", "1", "DP-9"]), &mons).unwrap().connector, "DP-1");
+    assert!(tied_monitor(&out(&["V", "Gone", "1"]), &mons).is_none());
+    // ... it tells two identical displays apart
+    let twins = vec![test_monitor("DP-1", "Same", 1920, 1080), test_monitor("DP-2", "Same", 1920, 1080)];
+    assert_eq!(tied_monitor(&out(&["V", "Same", "1", "DP-2"]), &twins).unwrap().connector, "DP-2");
+    assert_eq!(tied_monitor(&out(&["V", "Same", "1"]), &twins).unwrap().connector, "DP-1");
+}
+
+
+#[test]
+fn kiosk_screen_ids_and_pages() {
+    use crate::core::kiosk_screens::{normalize_url, page_label, screen_id, slug};
+    assert_eq!(slug("HKC OVERSEAS LIMITED 27\""), "hkc-overseas-limited-27");
+    assert_eq!(screen_id(&test_monitor("HDMI-2", "27E3", 1920, 1080)), "v-27e3-1");
+    let mut named = test_monitor("HDMI-2", "E2711F", 1920, 1080);
+    named.display_name = "HKC OVERSEAS LIMITED 27\"".into();
+    assert_eq!(crate::core::kiosk_screens::short_name(&named), "HKC 27\"");
+    named.display_name = "Shenzhen Co., Ltd. 16\"".into();
+    assert_eq!(crate::core::kiosk_screens::short_name(&named), "Shenzhen 16\"");
+    named.display_name = String::new();
+    assert_eq!(crate::core::kiosk_screens::short_name(&named), "E2711F");
+    // without a serial, the port tells twins apart
+    let mut m = test_monitor("DP-1", "TV", 1920, 1080);
+    m.serial = "0x00000000".into();
+    assert_eq!(screen_id(&m), "v-tv-dp-1");
+    assert_eq!(normalize_url("play.autodarts.com"), "https://play.autodarts.com");
+    assert_eq!(normalize_url("autoglow.local:8080"), "http://autoglow.local:8080");
+    assert_eq!(normalize_url("192.168.2.5/board"), "http://192.168.2.5/board");
+    assert_eq!(normalize_url("  "), crate::core::kiosk_screens::DEFAULT_URL);
+    assert_eq!(normalize_url("https://x.org/a"), "https://x.org/a");
+    assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Autodarts");
+    let follow = crate::core::kiosk_screens::board_follow_url(" 11179e9c-be45-4c61-957e-b5f11ee70a5f ").unwrap();
+    assert_eq!(follow, "https://play.autodarts.com/boards/11179e9c-be45-4c61-957e-b5f11ee70a5f/follow");
+    assert_eq!(page_label(&follow), "Autodarts board");
+    assert!(crate::core::kiosk_screens::board_follow_url("").is_none());
+    assert!(crate::core::kiosk_screens::board_follow_url("x/../y").is_none());
+    assert_eq!(page_label("http://autoglow.local:8080/"), "AutoGlow");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AutoGlow Studio");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AutoGlow Dashboard");
+    assert_eq!(page_label("https://www.youtube.com/watch?v=1"), "youtube.com");
+}
+
+#[test]
+fn kiosk_screen_of_browser_command_line() {
+    use crate::core::kiosk_screens::screen_of_cmdline;
+    // Chromium rewrites its process title: one string, arguments separated by spaces
+    let main = "/usr/lib64/chromium-browser/chromium-browser --kiosk --user-data-dir=/home/u/.local/share/suit/kiosk-screens/v-tv-1 --mute-audio https://play.autodarts.com/";
+    assert_eq!(screen_of_cmdline(main).as_deref(), Some("v-tv-1"));
+    // NUL-separated as read from /proc, joined by `cmdline()` into spaces
+    assert_eq!(screen_of_cmdline(&main.replace(' ', "\0").replace('\0', " ")).as_deref(), Some("v-tv-1"));
+    assert_eq!(screen_of_cmdline("chromium --user-data-dir=/home/u/.local/share/suit/kiosk-screens/v-tv-1/ --kiosk").as_deref(), Some("v-tv-1"));
+    // the touchscreen's own kiosk and other browsers are no kiosk screens
+    assert_eq!(screen_of_cmdline("chromium --kiosk https://play.autodarts.com/"), None);
+    assert_eq!(screen_of_cmdline("chromium --user-data-dir=/home/u/.config/chromium --load-extension=/x/suit/kiosk-screens/v-tv-1"), None);
+    // the sign-in browser is an ordinary window
+    assert_eq!(screen_of_cmdline("chromium --no-first-run --user-data-dir=/home/u/.local/share/suit/kiosk-signin --new-window https://play.autodarts.com/"), None);
+}
+
+#[test]
+fn kiosk_scenes() {
+    use crate::core::kiosk_screens::{Config, Screen, DEFAULT_URL, FIRST_SCENE};
+    let scr = |id: &str, c: &str| Screen { id: id.into(), connector: c.into(), ..Default::default() };
+    let mut cfg = Config::default();
+    // the first kiosk screen starts the scene "Autodarts"
+    cfg.add_screen(scr("tv1", "HDMI-1"));
+    assert_eq!(cfg.scene, FIRST_SCENE);
+    assert_eq!(cfg.page("tv1"), DEFAULT_URL);
+    // a new scene starts as a copy of the one shown now, and is not shown yet
+    assert!(cfg.add_scene("Match"));
+    assert!(!cfg.add_scene("Match") && !cfg.add_scene("  "));
+    assert_eq!(cfg.scene, FIRST_SCENE);
+    assert_eq!(cfg.scenes[1].pages.get("tv1").map(|s| s.as_str()), Some(DEFAULT_URL));
+    // a later screen shows Autodarts in every scene
+    cfg.add_screen(scr("tv2", "HDMI-2"));
+    assert!(cfg.scenes.iter().all(|s| s.pages.get("tv2").map(|s| s.as_str()) == Some(DEFAULT_URL)));
+    // editing a scene not shown only stores it; editing the shown one switches the screen now
+    assert!(!cfg.set_scene_page("Match", "tv2", "stream.example.com"));
+    assert_eq!(cfg.page("tv2"), DEFAULT_URL);
+    assert_eq!(cfg.recent[0], "https://stream.example.com");
+    assert!(cfg.set_scene_page(FIRST_SCENE, "tv1", "autoglow.local:8080"));
+    assert_eq!(cfg.page("tv1"), "http://autoglow.local:8080");
+    assert!(!cfg.set_scene_page(FIRST_SCENE, "tv1", "http://autoglow.local:8080"));
+    assert!(!cfg.set_scene_page(FIRST_SCENE, "nope", "x.com"));
+    // switching changes only the screens whose page differs
+    assert_eq!(cfg.switch_scene("Match").unwrap(), vec!["tv1".to_string(), "tv2".to_string()]);
+    assert_eq!(cfg.page("tv2"), "https://stream.example.com");
+    assert!(cfg.switch_scene("Nope").is_none());
+    assert!(cfg.rename_scene("Match", "Game"));
+    assert_eq!(cfg.scene, "Game");
+    assert!(!cfg.rename_scene("Game", FIRST_SCENE));
+    // deleting the shown scene shows the first one left; the last scene stays
+    assert_eq!(cfg.delete_scene("Game").unwrap(), vec!["tv1".to_string(), "tv2".to_string()]);
+    assert_eq!(cfg.scene, FIRST_SCENE);
+    assert!(cfg.delete_scene(FIRST_SCENE).is_none());
+    // a screen back to desktop leaves the scenes, which stay for the others
+    cfg.remove_screen("tv2");
+    assert!(cfg.scenes.iter().all(|s| !s.pages.contains_key("tv2")));
+    assert!(cfg.current.get("tv2").is_none());
+    cfg.remove_screen("tv1");
+    cfg.add_screen(scr("tv3", "HDMI-3"));
+    assert_eq!(cfg.scenes.len(), 1);
+    assert_eq!(cfg.scene, FIRST_SCENE);
+    assert_eq!(cfg.page("tv3"), DEFAULT_URL);
+}
+
+#[test]
+fn kiosk_login_copies_once_without_caches() {
+    use crate::core::kiosk_screens::copy_login;
+    let root = std::env::temp_dir().join(format!("suit-login-test-{}", std::process::id()));
+    let (from, to) = (root.join("signin"), root.join("screen"));
+    let _ = std::fs::remove_dir_all(&root);
+    // nothing signed in yet: nothing copied
+    assert!(!copy_login(&from, &to));
+    for (p, text) in [("Default/Cookies", "c"), ("Default/Local Storage/leveldb/000003.log", "ls"), ("Default/Cache/Cache_Data/x", "big"), ("Default/Service Worker/CacheStorage/y", "big"), ("Local State", "{}")] {
+        let f = from.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, text).unwrap();
+    }
+    std::fs::create_dir_all(to.join("Default")).unwrap();
+    std::fs::write(to.join("Default/Cookies"), "old").unwrap();
+    std::fs::write(to.join("Default/stale"), "x").unwrap();
+    assert!(copy_login(&from, &to));
+    assert_eq!(std::fs::read_to_string(to.join("Default/Cookies")).unwrap(), "c");
+    assert!(to.join("Default/Local Storage/leveldb/000003.log").exists() && to.join("Local State").exists());
+    assert!(!to.join("Default/Cache").exists() && !to.join("Default/Service Worker/CacheStorage").exists());
+    assert!(!to.join("Default/stale").exists());
+    // once per sign-in
+    assert!(!copy_login(&from, &to));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn kiosk_screens_follow_their_display_and_primary_is_main() {
+    use crate::core::display::{LogicalMonitor, MutterState};
+    use crate::core::kiosk_screens::{pick_master, screen_id, Config, Screen};
+    let tv = test_monitor("HDMI-1", "TV", 1920, 1080);
+    let mut cfg = Config::default();
+    cfg.add_screen(Screen { id: screen_id(&tv), connector: "HDMI-1".into(), ..Default::default() });
+    // the TV moved to another port
+    let moved = test_monitor("DP-2", "TV", 1920, 1080);
+    assert!(cfg.resolve(&[test_monitor("DP-1", "Touch", 1280, 800), moved]));
+    assert_eq!(cfg.screens[0].connector, "DP-2");
+    assert!(!cfg.resolve(&[test_monitor("DP-2", "TV", 1920, 1080)]));
+    let lm = |c: &str, x, primary| LogicalMonitor { x, y: 0, scale: 1.0, trans: 0, primary, monitors: vec![c.into()] };
+    let st = MutterState { serial: 1, monitors: vec![], logical: vec![lm("DP-1", 0, false), lm("DP-2", 1280, true)], logical_layout: true };
+    // the primary display is the main screen, even with the touchscreen tied to another one
+    assert_eq!(pick_master(&st, &["DP-1".into()]).as_deref(), Some("DP-2"));
+    let none = MutterState { logical: vec![lm("DP-1", 0, false), lm("DP-2", 1280, false)], ..st.clone() };
+    assert_eq!(pick_master(&none, &["DP-2".into()]).as_deref(), Some("DP-2"));
+    assert_eq!(pick_master(&none, &[]).as_deref(), Some("DP-1"));
+    assert_eq!(pick_master(&st, &["HDMI-9".into()]).as_deref(), Some("DP-2"));
+    assert_eq!(pick_master(&st, &[]).as_deref(), Some("DP-2"));
 }

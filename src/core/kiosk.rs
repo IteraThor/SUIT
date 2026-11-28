@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 pub const EXTENSION_ID: &str = "ifmcoidaalmjijjhnpafmjngeceapboj";
+/// The SUIT Kiosk Screen extension (kiosk_screen_extension/, fixed by its manifest key): page switches.
+pub const SCREEN_EXTENSION_ID: &str = "aiadbndoeobnghiobeebelcecnhghkko";
 pub const NATIVE_HOST_NAME: &str = "com.suit.kiosk";
 pub const CHROMIUM_CONF_PATH: &str = "/etc/chromium/chromium.conf";
 pub const SYSTEM_NATIVE_MESSAGING_DIR: &str = "/etc/chromium/native-messaging-hosts";
@@ -22,6 +24,12 @@ pub fn extension_dir() -> PathBuf {
 }
 pub fn installed_extension_dir() -> PathBuf {
     home().join(".local/share/suit/kiosk_extension")
+}
+pub fn screen_extension_dir() -> PathBuf {
+    project_dir().join("kiosk_screen_extension")
+}
+pub fn installed_screen_extension_dir() -> PathBuf {
+    home().join(".local/share/suit/kiosk_screen_extension")
 }
 pub fn user_desktop_path() -> PathBuf {
     home().join(".local/share/applications/chromium-browser.desktop")
@@ -66,6 +74,13 @@ fn write_host_launcher(dir: &Path) -> PathBuf {
 
 /// Syncs the latest extension files to the user data directory if already installed.
 pub fn sync_extension_files() {
+    if installed_screen_extension_dir().exists() {
+        sync_screen_extension();
+        let root = super::kiosk_screens::profiles_root();
+        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            write_profile_manifest(&e.path());
+        }
+    }
     if installed_extension_dir().exists() && extension_dir().exists() {
         let _ = copy_tree(&extension_dir(), &installed_extension_dir());
         let host = write_host_launcher(&installed_extension_dir());
@@ -102,7 +117,7 @@ fn manifest(host: &Path) -> String {
         "description": "SUIT Kiosk System Control Bridge",
         "path": path.to_string_lossy(),
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{}/", EXTENSION_ID)],
+        "allowed_origins": [format!("chrome-extension://{}/", EXTENSION_ID), format!("chrome-extension://{}/", SCREEN_EXTENSION_ID)],
     }))
     .unwrap()
 }
@@ -208,8 +223,33 @@ pub fn ensure_native_messaging_host(host: Option<&Path>) -> bool {
     true
 }
 
-pub fn get_kiosk_flags(enable_controls: bool) -> Vec<String> {
-    let mut f: Vec<String> = [
+/// Copy the SUIT Kiosk Screen extension to the user data folder (with its host launcher); its path.
+pub fn sync_screen_extension() -> PathBuf {
+    let inst = installed_screen_extension_dir();
+    if screen_extension_dir().exists() {
+        if let Err(e) = copy_tree(&screen_extension_dir(), &inst) {
+            log::error!("Failed copying the kiosk screen extension: {}", e);
+        }
+    }
+    write_host_launcher(&inst);
+    std::fs::canonicalize(&inst).unwrap_or(inst)
+}
+
+/// A Chromium profile of its own (`--user-data-dir`) looks for native hosts inside it.
+pub fn write_profile_manifest(profile: &Path) {
+    let host = installed_screen_extension_dir().join("host").join(HOST_LAUNCHER);
+    let p = profile.join("NativeMessagingHosts").join(format!("{}.json", NATIVE_HOST_NAME));
+    let m = manifest(&host);
+    if std::fs::read_to_string(&p).ok().as_deref() != Some(m.as_str()) {
+        if let Err(e) = write_file(&p, &m) {
+            log::error!("Failed writing {}: {}", p.display(), e);
+        }
+    }
+}
+
+/// Fullscreen without browser chrome, error dialogs or update checks.
+pub fn base_kiosk_flags() -> Vec<String> {
+    [
         "--ozone-platform=wayland",
         "--kiosk",
         "--noerrdialogs",
@@ -219,7 +259,11 @@ pub fn get_kiosk_flags(enable_controls: bool) -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect();
+    .collect()
+}
+
+pub fn get_kiosk_flags(enable_controls: bool) -> Vec<String> {
+    let mut f = base_kiosk_flags();
     if enable_controls {
         let d = get_extension_path();
         if d.exists() {
@@ -227,16 +271,6 @@ pub fn get_kiosk_flags(enable_controls: bool) -> Vec<String> {
         }
     }
     f
-}
-
-/// Remove stale Singleton lock files from browser config directories.
-pub fn clean_stale_singleton_locks() {
-    for n in ["chromium", "google-chrome", "BraveSoftware/Brave-Browser"] {
-        let pat = format!("{}/Singleton*", home().join(".config").join(n).display());
-        for p in glob::glob(&pat).map(|g| g.flatten().collect::<Vec<_>>()).unwrap_or_default() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
 }
 
 pub fn ensure_launcher_script() -> PathBuf {
@@ -311,6 +345,3 @@ pub fn set_autostart(enabled: bool, url: &str, browser: &str, enable_controls: b
     }
 }
 
-pub fn is_autostart_enabled() -> bool {
-    autostart_file().exists()
-}

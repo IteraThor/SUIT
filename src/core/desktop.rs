@@ -9,6 +9,7 @@ use std::process::Command;
 pub const EXTENSION_UUID: &str = "touch-scaling@suit";
 pub const HW_OVERLAY_UUID: &str = "hw-overlay@suit";
 pub const MINIMAL_DESKTOP_UUID: &str = "minimal-desktop@suit";
+pub const KIOSK_SCREENS_UUID: &str = "kiosk-screens@suit";
 
 pub const HW_OVERLAY_METRICS: [&str; 14] = [
     "cpu", "temp", "ram", "gpu", "disk", "net", "ip_local", "ip_tailscale", "load", "uptime", "ad_state", "ad_fps", "ad_cams", "ad_proc",
@@ -54,6 +55,12 @@ pub fn minimal_desktop_source_dir() -> PathBuf {
 }
 pub fn minimal_desktop_user_dir() -> PathBuf {
     ext_dir(MINIMAL_DESKTOP_UUID)
+}
+pub fn kiosk_screens_source_dir() -> PathBuf {
+    asset("kiosk_screens_extension")
+}
+pub fn kiosk_screens_user_dir() -> PathBuf {
+    ext_dir(KIOSK_SCREENS_UUID)
 }
 pub fn gtk4_css_path() -> PathBuf {
     home().join(".config/gtk-4.0/gtk.css")
@@ -246,6 +253,7 @@ fn merged_metadata(src: &Path, target: &Path) -> Option<Vec<u8>> {
 pub fn install_suit_extensions() -> anyhow::Result<()> {
     install_hw_overlay_files();
     install_minimal_desktop_files();
+    install_extension_files(&kiosk_screens_source_dir(), &kiosk_screens_user_dir());
     Ok(())
 }
 

@@ -1,0 +1,17 @@
+.suit-kiosk-back {
+    background-color: rgba(53, 132, 228, 0.95);
+    color: white;
+    font-weight: bold;
+    font-size: 20px;
+    border-radius: 999px;
+    padding: 14px 34px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.suit-kiosk-back:hover {
+    background-color: rgba(98, 160, 234, 0.98);
+}
+
+.suit-kiosk-back:active {
+    background-color: rgba(28, 113, 216, 1);
+}

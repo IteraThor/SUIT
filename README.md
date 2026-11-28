@@ -114,15 +114,18 @@ Live view and every setting of each camera, for any UVC camera, found under **Ca
 ---
 
 ### 7. Screen & Touch Manager
-Wayland display orientation and touch coordinate matrix calibration. The page is a hub with **Display Rotation & Touch** and **Wireless Screen** (an Android or iOS tablet as the screen).
+Kiosk mode, display rotation that keeps touchscreens aligned, and a tablet as a wireless screen. The page is a hub with **Kiosk Mode** and **In-Page Controls** (section 8), **Wireless Screen** (an Android or iOS tablet as the screen) and **Display Rotation with Touch Fix**.
 
 <div align="center">
   <img src="docs/assets/screenshots/05-screen-touch.png" alt="Screen and Touch Manager" width="700">
 </div>
 
-* Rotate displays seamlessly between 0° Normal, 90° Right, 180° Inverted, and 270° Left.
-* Automatic touch matrix calibration (`LIBINPUT_CALIBRATION_MATRIX`) via udev rules to align touch input with rotated screens.
-* Discovers connected displays and touchscreen controllers automatically.
+**Display Rotation with Touch Fix**: GNOME rotates displays fine on its own, but it often ties a USB touchscreen to no display at all. The touch then spans every screen and does not turn with its display.
+The page is a picture, with few words:
+* Your screens as they are arranged. Tap one, then tap the little monitor that stands like yours (upright, turned right, upside down, turned left). GNOME asks to keep each rotation and goes back after 20 s; screens to the right of or below it move along, so the layout stays connected.
+* The hand button **Touch on this screen** ties the touchscreen to the picked screen in GNOME's own touchscreen setting (`org.gnome.desktop.peripherals.touchscreen` `output`). GNOME then turns and places the touch with that screen in every orientation and layout: also when the other screen turns, and after a rotation made in GNOME Settings. A new choice stays only once you tap **Yes** within 15 s, so a touch that lands on the wrong screen goes back by itself. With a single screen, the touchscreen is tied to it without asking.
+* Without the GUI: `suit display` lists displays and touchscreens, `suit display --tie VENDOR:PRODUCT CONNECTOR|auto` and `suit display --rotate CONNECTOR 0-3`.
+* Older SUIT versions turned the touch with a fixed udev matrix (`/etc/udev/rules.d/99-suit-touch.rules`); SUIT moves that setting to GNOME once and removes the rule and its login autostart.
 
 **Wireless Screen** uses a tablet as the screen of the PC, also with no monitor connected. The wizard shows one simple screen at a time:
 1. **Start**: one button, 1920 x 1200 by default (**Change** offers iPad and Android sizes). Start stays off without a free video port or internet. After you confirm, SUIT turns a free video port into a virtual screen (own EDID, dracut, kernel args via `grubby`; the rescue boot entry stays without it, kernel updates keep it) and installs [Sunshine](https://github.com/LizardByte/Sunshine) from its COPR with low-latency settings (KMS capture, software x264 `zerolatency`, LAN only, firewall ports). The desktop no longer blanks, locks or sleeps.
@@ -137,12 +140,18 @@ The picture is encoded by the processor (software H.264). Moonlight on iOS sends
 ---
 
 ### 8. Fullscreen Kiosk Mode
-Run Autodarts as a dedicated full-screen appliance with customized browser controls.
+Run Autodarts as a dedicated full-screen appliance with customized browser controls. Found under **Screen & Touch Manager**.
 
 <div align="center">
   <img src="docs/assets/screenshots/06-kiosk-controls.png" alt="Fullscreen Kiosk Mode with In-Page Controls" width="560">
 </div>
 
-* Boots Chromium directly into fullscreen mode without desktop distractions, optionally on login.
-* Built-in Chromium extension adding Power, Restart, Exit and Board Configuration buttons directly into the Autodarts header.
-* Optional dartboard light button for WLED, Tasmota or Shelly devices, with an On / Off test.
+* Pick a screen, switch **Kiosk** on: it shows a page fullscreen right away and again at every login. With a single screen that is all there is.
+* **In-Page Controls** (its own page under Screen & Touch Manager): a built-in Chromium extension adding Power, Restart, Exit and Board Configuration buttons directly into the Autodarts header, and an optional dartboard light button for WLED, Tasmota or Shelly devices, with an On / Off test.
+
+**Kiosk screens and scenes**: every screen can be a kiosk screen. With two or more, one is the **main screen**, where apps, dialogs and the top bar stay and you control everything (most likely the touchscreen), and the others show the pages. The main screen can be a kiosk too; its page gets the In-Page Controls, and **Exit** closes it until you tap **Start** (or log in again). An older "Start on Login" kiosk becomes the main screen's kiosk screen with the same page.
+* **The stage** draws your screens as they stand, each showing what it shows now; the main screen (GNOME's primary display, where apps open) is tagged Main. Tap a screen for its panel: the **Kiosk** switch, the speaker (sound is off unless you turn it on, so only one page calls the scores), ⋮ → Make main screen, and the page it shows, picked from pictures: Autodarts, this PC's board to follow (its id comes from the Autodarts config), AutoGlow Studio, AutoGlow Dashboard, pages used before, or **Other…**.
+* **Scenes** are tiles. A scene is a page per kiosk screen: the tile draws each kiosk screen with its page, and a screen's panel changes its page in the scene showing now. Tap a tile to show that scene, or use its button in GNOME's power menu, next to the Autodarts and AutoGlow buttons. **New scene** starts a copy of the scene shown now and asks for its pages; a tile's ⋮ menu changes its pages without showing it, renames or deletes it. Pages change in place, without restarting the browser (through the small SUIT Kiosk Screen browser extension and `suit kiosk-host`).
+* **Sign in** once: a normal browser window opens on the main screen. Log in to your pages, close the window, and every kiosk screen restarts with that login, including screens added later.
+* Nothing opens on a kiosk screen: the `kiosk-screens@suit` shell extension keeps each page fullscreen on its screen and moves any other window, dialog or popup to the main screen. When a TV is switched off, its page is minimized instead of covering the main screen, and comes back with the TV.
+* The same from a terminal: `suit kiosk-screens` lists them; `on`/`off CONNECTOR`, `main CONNECTOR`, `scene NAME`, `page CONNECTOR URL` (in the scene shown now) and `signin`.

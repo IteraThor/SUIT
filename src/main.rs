@@ -3,8 +3,17 @@
 //! `suit` starts the GTK app; subcommands run the background parts that the app installs:
 //!   suit camera-keeper [--interval 2] [--once]   keep saved camera settings applied (user service)
 //!   suit kiosk-host                              Chrome native messaging host for the kiosk extension
-//!   suit display --apply-boot                    re-apply rotation and touch calibration at login
-//!   suit display                                 list monitors and touch screens
+//!   suit display                                 list displays and touchscreens (with the display each follows)
+//!   suit display --tie VENDOR:PRODUCT CONNECTOR  tie a touchscreen to a display (auto: let GNOME pick)
+//!   suit display --rotate CONNECTOR 0-3          turn a display (GNOME asks to keep it)
+//!   suit display --primary CONNECTOR             make a display the primary one (GNOME asks to keep it)
+//!   suit kiosk-screens                           list kiosk screens and scenes
+//!   suit kiosk-screens start|stop                start every connected kiosk screen (login) / close them all
+//!   suit kiosk-screens on|off CONNECTOR          make a display a kiosk screen, or a desktop screen again
+//!   suit kiosk-screens scene NAME                show a scene on the kiosk screens
+//!   suit kiosk-screens page CONNECTOR URL        set a kiosk screen's page in the scene shown now
+//!   suit kiosk-screens main CONNECTOR            make a display the main screen (primary, never a kiosk)
+//!   suit kiosk-screens signin                    log in once in a browser window; the kiosk screens get it
 //!   suit wireless-screen --watch                 mirror or extend a plugged-in monitor onto the tablet screen
 //!   suit wireless-screen --remove                undo the Wireless Screen setup (also --status, --help)
 //!   suit install-extensions                      pre-install the SUIT GNOME Shell extensions
@@ -31,16 +40,11 @@ fn main() {
         }
         "display" => {
             core::logger::setup_logging(None);
-            if rest.iter().any(|a| a == "--apply-boot") {
-                core::display::apply_boot_config();
-            } else {
-                for m in core::display::get_monitors() {
-                    println!("Monitor: {} {} rotation={} primary={}", m.name, m.res, m.rotation, m.is_primary);
-                }
-                for t in core::display::get_touchscreens() {
-                    println!("Touchscreen: {}", t);
-                }
-            }
+            std::process::exit(display_cli(rest));
+        }
+        "kiosk-screens" => {
+            core::logger::setup_logging(None);
+            std::process::exit(kiosk_screens_cli(rest));
         }
         "wireless-screen" => {
             core::logger::setup_logging(None);
@@ -49,10 +53,6 @@ fn main() {
         "install-extensions" => {
             core::logger::setup_logging(None);
             let _ = core::desktop::install_suit_extensions();
-        }
-        "ensure-autostart" => {
-            core::logger::setup_logging(None);
-            core::display::ensure_autostart();
         }
         "create-launcher" => {
             core::logger::setup_logging(None);
@@ -63,10 +63,131 @@ fn main() {
             core::hbvcal::service::exposure_lock_cleanup();
         }
         "--version" | "-V" => println!("suit {}", env!("CARGO_PKG_VERSION")),
-        "--help" | "-h" => println!("{}", include_str!("main.rs").lines().skip(2).take(10).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n")),
+        "--help" | "-h" => println!("{}", include_str!("main.rs").lines().skip(2).take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n")),
         _ => {
             core::logger::setup_logging(None);
             std::process::exit(ui::run_app(None));
+        }
+    }
+}
+
+fn display_cli(args: &[String]) -> i32 {
+    use core::display as d;
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match a.as_slice() {
+        [] => {
+            let mons = d::get_current_mutter_state(1).map(|s| (s.monitors, s.logical)).unwrap_or_default();
+            for lm in &mons.1 {
+                for c in &lm.monitors {
+                    println!("Display: {} rotation={} primary={}", c, lm.trans, lm.primary);
+                }
+            }
+            for t in d::get_touchscreens() {
+                let out = d::touch_output(&t.id);
+                let tied = out.as_deref().map(|o| d::tied_monitor(o, &mons.0).map_or("(not connected)", |m| m.connector.as_str()));
+                println!("Touchscreen: {} {} follows={}", t.id, t.name, tied.unwrap_or("automatic"));
+            }
+            0
+        }
+        // the login autostart of older SUIT versions
+        ["--apply-boot"] => i32::from(!d::migrate_legacy()),
+        ["--tie", id, target] => {
+            let mons = d::get_current_mutter_state(1).map(|s| s.monitors).unwrap_or_default();
+            let mon = mons.iter().find(|m| m.connector == *target);
+            if mon.is_none() && *target != "auto" {
+                eprintln!("No display {}", target);
+                return 1;
+            }
+            i32::from(!d::map_touchscreen(id, mon))
+        }
+        ["--rotate", c, r] => match r.parse::<u32>() {
+            Ok(r @ 0..=3) => match d::rotate(c, r) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    1
+                }
+            },
+            _ => {
+                eprintln!("Rotation is 0 (normal), 1 (right), 2 (inverted) or 3 (left)");
+                2
+            }
+        },
+        ["--primary", c] => match d::set_primary(c) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{}", e);
+                1
+            }
+        },
+        _ => {
+            eprintln!("suit display [--tie VENDOR:PRODUCT CONNECTOR|auto] [--rotate CONNECTOR 0-3] [--primary CONNECTOR]");
+            2
+        }
+    }
+}
+
+fn kiosk_screens_cli(args: &[String]) -> i32 {
+    use core::kiosk_screens as ks;
+    let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let cfg = ks::load();
+    let id_on = |c: &str| cfg.screen_on(c).map(|s| s.id.clone());
+    let fail = |e: String| {
+        eprintln!("{}", e);
+        1
+    };
+    match a.as_slice() {
+        [] => {
+            let run = ks::running();
+            for s in &cfg.screens {
+                let state = match (run.contains_key(&s.id), ks::host_connected(&s.id)) {
+                    (true, true) => "running",
+                    (true, false) => "running (no page switch extension, switching restarts it)",
+                    _ => "not running",
+                };
+                println!("Screen: {} {} \"{}\" sound={} {} shows={}", s.connector, s.id, s.name, s.sound, state, cfg.page(&s.id));
+            }
+            for sc in &cfg.scenes {
+                println!("Scene: {}{}", sc.name, if sc.name == cfg.scene { " (current)" } else { "" });
+                for (id, url) in &sc.pages {
+                    println!("  {} -> {}", cfg.screen(id).map_or(id.as_str(), |s| s.connector.as_str()), url);
+                }
+            }
+            0
+        }
+        ["start"] => {
+            let n = ks::start();
+            if n == 0 && !ks::guard_active() {
+                eprintln!("Not started: GNOME Shell has not loaded kiosk-screens@suit yet (log out and in once)");
+            }
+            println!("Started {} kiosk screen(s)", n);
+            0
+        }
+        ["stop"] => {
+            ks::stop_all();
+            0
+        }
+        [on @ ("on" | "off"), c] => match ks::set_kiosk(c, *on == "on") {
+            Ok(ks::Outcome::Relogin) => {
+                println!("Log out and in once to turn kiosk screens on.");
+                0
+            }
+            Ok(_) => 0,
+            Err(e) => fail(e),
+        },
+        ["scene", name] => ks::switch_scene(name).map_or_else(fail, |_| 0),
+        ["page", c, url] => match id_on(c) {
+            Some(id) => ks::set_scene_page(&ks::load().scene, &id, url).map_or_else(fail, |_| 0),
+            None => fail(format!("{} is not a kiosk screen", c)),
+        },
+        ["main", c] => ks::set_main(c).map_or_else(fail, |_| 0),
+        ["signin"] => {
+            println!("Log in in the browser window, then close it.");
+            ks::sign_in().map_or_else(fail, |_| 0)
+        }
+        _ => {
+            eprintln!("suit kiosk-screens [start|stop|on CONNECTOR|off CONNECTOR|scene NAME|page CONNECTOR URL|main CONNECTOR|signin]");
+            2
         }
     }
 }

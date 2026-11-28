@@ -132,6 +132,8 @@ impl Win {
             ("wireless_screen", |w| w.open_wireless_screen_page()),
             ("rotation", |w| w.open_rotation_page()),
             ("kiosk", |w| w.open_kiosk_page()),
+            ("inpage_controls", |w| w.open_inpage_controls_page()),
+            ("settings", |w| w.open_settings_page()),
             ("autoglow", |w| w.open_autoglow_page()),
         ];
         let w = self.clone();
@@ -236,7 +238,7 @@ impl Win {
             || {
                 std::thread::sleep(Duration::from_millis(400)); // let the main menu render first
                 update::ensure_camera_keeper();
-                update::ensure_display_autostart();
+                crate::core::display::migrate_legacy();
                 update::ensure_shell_extensions_installed();
                 crate::core::kiosk::sync_extension_files();
                 upgrade::startup_check()
@@ -366,8 +368,9 @@ impl Win {
             "autodarts" => (840, 680),
             "screen_touch" => (760, 640),
             "wireless_screen" => (760, 640),
-            "rotation" => (780, 600),
-            "kiosk" => (780, 680),
+            "rotation" => (780, 700),
+            "kiosk" => (800, 900),
+            "settings" => (780, 760),
             "system" => (800, 700),
             "advanced_users" => (800, 720),
             "hw_overlay" => (800, 880),
@@ -506,6 +509,12 @@ impl Win {
     }
     pub fn open_kiosk_page(&self) {
         self.open("kiosk", super::kiosk_view::KioskView::new);
+    }
+    pub fn open_inpage_controls_page(&self) {
+        self.open("inpage_controls", super::inpage_controls_view::InPageControlsView::new);
+    }
+    pub fn open_settings_page(&self) {
+        self.open("settings", super::settings_view::SettingsView::new);
     }
     pub fn open_autoglow_page(&self) {
         self.open("autoglow", super::autoglow_view::AutoGlowView::new);
