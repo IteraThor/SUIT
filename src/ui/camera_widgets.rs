@@ -32,16 +32,6 @@ pub fn to_texture(bgr: &opencv::core::Mat, max_side: i32) -> Option<gdk::Texture
     super::helpers::mat_texture(&m)
 }
 
-pub fn wrap_label(text: &str, css: &[&str]) -> gtk::Label {
-    let l = gtk::Label::new(Some(&tr(text)));
-    l.set_xalign(0.0);
-    l.set_wrap(true);
-    for c in css {
-        l.add_css_class(c);
-    }
-    l
-}
-
 /// Small, non-interactive text.
 pub fn caption(text: &str, css: &[&str], wrap: bool) -> gtk::Label {
     let l = gtk::Label::new(Some(&tr(text)));

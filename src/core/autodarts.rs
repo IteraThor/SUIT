@@ -3,6 +3,7 @@ use super::http;
 use super::i18n::{tr, trf};
 use super::util::{has_cmd, home, run, run_shell, username, which};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -533,4 +534,77 @@ pub fn uninstall_autodarts() -> (bool, String) {
     }
     log::info!("Autodarts uninstallation completed");
     (true, tr("Autodarts has been uninstalled."))
+}
+
+fn api_devices() -> Option<Vec<Value>> {
+    if !engine_online() {
+        return None;
+    }
+    http::get_json(&format!("{}/api/devices", base_url()), 0.8)?.as_array().cloned()
+}
+
+/// Query supported resolutions (w, h) >= 640x480 for a specific camera device.
+pub fn get_camera_supported_resolutions(cam_path: &str) -> BTreeSet<(i64, i64)> {
+    let mut set = BTreeSet::new();
+    if cam_path.trim().is_empty() {
+        return set;
+    }
+    let norm = parse_cam_device(cam_path);
+    let real = resolve(if norm.is_empty() { cam_path } else { &norm });
+    if let Some(devs) = api_devices() {
+        for d in devs {
+            for f in d["formats"].as_array().cloned().unwrap_or_default() {
+                let p = f["path"].as_str().unwrap_or("");
+                let pn = parse_cam_device(p);
+                let pr = resolve(if pn.is_empty() { p } else { &pn });
+                if p == cam_path || p == norm || (!real.is_empty() && (p == real || pr == real || pn == norm)) {
+                    for r in f["resolutions"].as_array().cloned().unwrap_or_default() {
+                        let (w, h) = (r["width"].as_i64().unwrap_or(0), r["height"].as_i64().unwrap_or(0));
+                        if w >= 640 && h >= 480 {
+                            set.insert((w, h));
+                        }
+                    }
+                    if !set.is_empty() {
+                        return set;
+                    }
+                }
+            }
+        }
+    }
+    // 2. direct V4L2 VIDIOC_ENUM_FRAMESIZES on the device
+    for p in [norm.as_str(), cam_path, real.as_str()] {
+        if !p.starts_with("/dev/") {
+            continue;
+        }
+        let Ok(c) = std::ffi::CString::new(p) else { continue };
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+        if fd < 0 {
+            continue;
+        }
+        for fmt in [0x47504a4du32, 0x56595559u32] {
+            let mut idx = 0u32;
+            loop {
+                let mut b = [0u8; 44];
+                b[0..4].copy_from_slice(&idx.to_le_bytes());
+                b[4..8].copy_from_slice(&fmt.to_le_bytes());
+                if super::hbvcal::v4l2::ioctl(fd, 0xc02c564a, b.as_mut_ptr()).is_err() {
+                    break;
+                }
+                let t = u32::from_le_bytes(b[8..12].try_into().unwrap());
+                if t == 1 {
+                    let w = u32::from_le_bytes(b[12..16].try_into().unwrap()) as i64;
+                    let h = u32::from_le_bytes(b[16..20].try_into().unwrap()) as i64;
+                    if w >= 640 && h >= 480 {
+                        set.insert((w, h));
+                    }
+                }
+                idx += 1;
+            }
+        }
+        unsafe { libc::close(fd) };
+        if !set.is_empty() {
+            break;
+        }
+    }
+    set
 }
