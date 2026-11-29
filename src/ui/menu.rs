@@ -1,4 +1,4 @@
-//! Main menu: banner (with an Update Available button when SUIT has one), the module rows, and the quiet
+//! Main menu: banner (Settings button, and an Update Available button when SUIT has one), the module rows, and the quiet
 //! update check at start. Language, the update itself and Community live in Settings.
 use super::helpers::{esc, icon_button, page_shell, run_async};
 use super::{Page, Win};
@@ -73,6 +73,14 @@ impl MenuPage {
         let w = win.clone();
         btn_update.connect_clicked(move |_| w.open_settings_page());
         inner.append(&btn_update);
+        let btn_settings = gtk::Button::from_icon_name("emblem-system-symbolic");
+        btn_settings.add_css_class("secondary-btn");
+        btn_settings.add_css_class("banner-icon-btn");
+        btn_settings.set_valign(gtk::Align::Center);
+        btn_settings.set_tooltip_text(Some(&tr("Settings")));
+        let w = win.clone();
+        btn_settings.connect_clicked(move |_| w.open_settings_page());
+        inner.append(&btn_settings);
         banner.append(&inner);
         main.append(&banner);
 

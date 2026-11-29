@@ -409,6 +409,16 @@ button.update-available-btn {
 button.update-available-btn:hover { background: #f5c211; }
 
 
+/* Settings gear in the main menu banner: square, big enough to tap */
+button.banner-icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+}
+button.banner-icon-btn image {
+    -gtk-icon-size: 22px;
+}
+
 /* Numbered step badge (Display Rotation with Touch Fix) */
 .step-badge {
     background-color: @accent_bg_color;
