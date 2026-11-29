@@ -22,7 +22,13 @@ fn short_path(p: &Path) -> String {
 
 fn describe_old(old: &[OldInstall]) -> String {
     old.iter()
-        .map(|o| if o.version.is_empty() { short_path(&o.path) } else { format!("{} ({})", short_path(&o.path), o.version) })
+        .map(|o| {
+            let mut d = if o.version.is_empty() { short_path(&o.path) } else { format!("{} ({})", short_path(&o.path), o.version) };
+            if !o.units.is_empty() {
+                d += &format!(" – {}", trf("service {unit}", &[("unit", &o.units.join(", "))]));
+            }
+            d
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -288,7 +294,7 @@ impl AutoGlowView {
     fn do_refresh(self: &Rc<Self>, check_updates: bool) {
         let m = self.clone();
         run_async(autoglow::get_status, move |s| {
-            let is_git = s.is_git || s.release;
+            let is_git = s.is_git;
             *m.status.borrow_mut() = s;
             m.apply_status();
             if !is_git {
@@ -376,7 +382,7 @@ impl AutoGlowView {
         self.board.queue_draw();
         if s.running { self.stage.add_css_class("ag-lit") } else { self.stage.remove_css_class("ag-lit") }
 
-        self.items[I_UPDATE].set_visible(s.is_git || s.release);
+        self.items[I_UPDATE].set_visible(s.is_git);
         self.items[I_RESTART].set_visible(has_service && s.running);
         self.items[I_STOP].set_visible(has_service && s.running);
         self.items[I_REPAIR].set_visible(s.installed);
@@ -414,7 +420,7 @@ impl AutoGlowView {
             self.old_notice.set_sub(&trf("{paths}. Replacing removes it and keeps its profiles.", &[("paths", &describe_old(&old))]));
         }
         let has_update = s.installed && self.update_info.borrow().as_ref().is_some_and(|i| i.has_update && i.error.is_none());
-        self.update_notice.root.set_visible(has_update && (s.is_git || s.release));
+        self.update_notice.root.set_visible(has_update && s.is_git);
     }
 
     fn set_busy(&self, busy: bool, text: &str) {
@@ -437,7 +443,12 @@ impl AutoGlowView {
         let m = self.clone();
         run_async(work, move |(ok, msg)| {
             m.set_busy(false, "");
-            m.win.show_toast(&msg);
+            // A report of what happened to older copies is too long for a toast
+            if msg.contains('\n') {
+                ask(&m.win.window, alert(&tr("AutoGlow 2"), &msg, &[("close", &tr("OK"))], Some("close"), None), |_| {});
+            } else {
+                m.win.show_toast(&msg);
+            }
             if ok {
                 if let Some(f) = on_success {
                     f(&m);
@@ -515,18 +526,18 @@ impl AutoGlowView {
             .map(|o| {
                 let mut l = format!("• {}", describe_old(std::slice::from_ref(o)));
                 if o.keep {
-                    l += &format!(" – {}", tr("folder kept, it has changes that are not on GitHub"));
+                    l += &format!(" – {}", tr("the folder stays where it is (it has your own changes, or another service uses it)"));
                 }
                 l
             })
             .collect();
         let body = format!(
             "{}\n\n{}\n\n{}",
-            trf("SUIT installs AutoGlow 2 into {path} and removes this older installation completely:", &[("path", &short_path(&autoglow::default_dir()))]),
+            trf("SUIT installs AutoGlow 2 into {path}. These older copies are stopped and their services removed:", &[("path", &short_path(&autoglow::default_dir()))]),
             lines.join("\n"),
             trf(
-                "Your profiles, flows and settings are carried over. A backup is kept in {path}.",
-                &[("path", &short_path(&home().join(".local/share/suit/autoglow-backups")))]
+                "Your profiles, flows and settings are carried over. The old folders are moved to {path} and deleted after 30 days.",
+                &[("path", &short_path(&autoglow::old_copies_root()))]
             )
         );
         let d = alert(&tr("Replace Older AutoGlow 2?"), &body, &[("cancel", &tr("Cancel")), ("replace", &tr("Replace"))], Some("replace"), None);

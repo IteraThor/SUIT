@@ -16,6 +16,8 @@
 //!   suit kiosk-screens signin                    log in once in a browser window; the kiosk screens get it
 //!   suit wireless-screen --watch                 mirror or extend a plugged-in monitor onto the tablet screen
 //!   suit wireless-screen --remove                undo the Wireless Screen setup (also --status, --help)
+//!   suit autoglow                                list AutoGlow 2 and older copies (and the services that run them)
+//!   suit autoglow install|update                 install or update AutoGlow 2 in ~/Autoglow-2, taking out older copies
 //!   suit install-extensions                      pre-install the SUIT GNOME Shell extensions
 //!   suit create-launcher                         write the desktop launchers
 //!   suit exposure-lock                           remove a leftover suit-exposure-lock.service
@@ -50,6 +52,10 @@ fn main() {
             core::logger::setup_logging(None);
             std::process::exit(wireless_cli(rest));
         }
+        "autoglow" => {
+            core::logger::setup_console_logging();
+            std::process::exit(autoglow_cli(rest));
+        }
         "install-extensions" => {
             core::logger::setup_logging(None);
             let _ = core::desktop::install_suit_extensions();
@@ -73,6 +79,31 @@ fn main() {
             std::process::exit(ui::run_app(None));
         }
     }
+}
+
+fn autoglow_cli(args: &[String]) -> i32 {
+    use core::autoglow as ag;
+    let (ok, msg) = match args.first().map(String::as_str) {
+        None => {
+            let s = ag::get_status();
+            match &s.install_dir {
+                Some(d) => println!("AutoGlow 2 {} in {} (running: {})", s.version, d.display(), s.running),
+                None => println!("AutoGlow 2 is not installed"),
+            }
+            for o in &s.old_installs {
+                println!("Older copy: {} {} services={:?} active={} stays={}", o.path.display(), o.version, o.units, o.active, o.keep);
+            }
+            return 0;
+        }
+        Some("install") => ag::install(),
+        Some("update") => ag::update(),
+        _ => {
+            eprintln!("usage: suit autoglow [install|update]");
+            return 2;
+        }
+    };
+    println!("{}", msg);
+    i32::from(!ok)
 }
 
 fn display_cli(args: &[String]) -> i32 {
