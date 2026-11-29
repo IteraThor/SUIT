@@ -1,7 +1,7 @@
 //! Display rotation through Mutter's DisplayConfig D-Bus API, and the touch fix: each touchscreen is tied to
 //! its display in GNOME's own settings, so Mutter turns and places the touch with that display in every
 //! orientation and layout, also after a rotation made in GNOME Settings.
-use super::util::{fmt_strv, gsettings_set, home, parse_strv, read_json, read_trim, run, spawn, sudo_write};
+use super::util::{fmt_strv, gsettings_set, home, parse_strv, read_json, read_trim, run, spawn, sudo_write, write_json};
 use gtk::gio;
 use gtk::gio::prelude::*;
 use gtk::glib::{self, prelude::ToVariant, Variant};
@@ -325,7 +325,31 @@ pub fn rotate(connector: &str, rotation: u32, ask_on: Option<&str>) -> Result<()
         e.message().to_string()
     })?;
     log::info!("Rotated {} to {}", connector, rotation);
+    keep_legacy_turn(connector, rotation);
     Ok(())
+}
+
+/// The old SUIT config turns its screens back at every login (see `migrate_legacy`). Once the user keeps a new
+/// turn of such a screen, that is the saved way from now on: without this, every login turned it back and
+/// GNOME's keep dialog held all touch input for 20 s.
+fn keep_legacy_turn(connector: &str, rotation: u32) {
+    let has = |c: &str| read_json(legacy_config()).is_some_and(|v| v.get(c).is_some());
+    if !has(connector) {
+        return;
+    }
+    let c = connector.to_string();
+    std::thread::spawn(move || {
+        // after GNOME's keep dialog went back by itself, if it was not kept
+        std::thread::sleep(std::time::Duration::from_secs(25));
+        let st = get_current_mutter_state(1);
+        let kept = st.is_some_and(|st| st.logical.iter().any(|lm| lm.trans == rotation && lm.monitors.contains(&c)));
+        let Some(mut cfg) = read_json(legacy_config()).filter(|_| kept && has(&c)) else { return };
+        cfg[&c]["rotation"] = rotation.into();
+        match write_json(legacy_config(), &cfg) {
+            Ok(()) => log::info!("{} stays turned to {} at login now, as the user kept it", c, rotation),
+            Err(e) => log::warn!("Could not save the turn of {} in the old rotation config: {}", c, e),
+        }
+    });
 }
 
 /// True while the old SUIT touch matrix rule is in place (its move to GNOME's mapping has not finished).
