@@ -255,7 +255,7 @@ impl Win {
             || {
                 std::thread::sleep(Duration::from_millis(400)); // let the main menu render first
                 update::ensure_camera_keeper();
-                crate::core::display::migrate_legacy();
+                crate::core::display::migrate_legacy(false);
                 update::ensure_shell_extensions_installed();
                 crate::core::kiosk::sync_extension_files();
                 upgrade::startup_check()

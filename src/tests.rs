@@ -596,3 +596,57 @@ fn kiosk_screens_follow_their_display_and_primary_is_main() {
     assert_eq!(pick_master(&st, &["HDMI-9".into()]).as_deref(), Some("DP-2"));
     assert_eq!(pick_master(&st, &[]).as_deref(), Some("DP-2"));
 }
+
+// ---- moving the old SUIT touch matrix setup to GNOME's touchscreen mapping ----
+
+fn legacy(json: &str) -> Vec<crate::core::display::LegacyScreen> {
+    crate::core::display::legacy_screens(&serde_json::from_str(json).unwrap())
+}
+
+fn touch(id: &str, name: &str, tied: bool) -> (String, String, bool) {
+    (id.into(), name.into(), tied)
+}
+
+#[test]
+fn legacy_rotation_config_reads_every_old_format() {
+    let s = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK ILITEK-TP"}, "HDMI-1": {"rotation": "left", "touch_device": "None"}, "DP-1": {"rotation": "2"}}"#);
+    let get = |c: &str| s.iter().find(|x| x.connector == c).unwrap().clone();
+    assert_eq!((get("DP-3").rotation, get("DP-3").touch.as_str()), (1, "ILITEK ILITEK-TP"));
+    assert_eq!((get("HDMI-1").rotation, get("HDMI-1").touch.as_str()), (3, ""));
+    assert_eq!((get("DP-1").rotation, get("DP-1").touch.as_str()), (2, ""));
+    assert!(legacy("null").is_empty());
+}
+
+#[test]
+fn legacy_touch_setup_moves_to_gnome_when_all_is_connected() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK_ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(1), &[touch("222a:0001", "ILITEK ILITEK-TP", false)]);
+    assert_eq!(p.ties, vec![("222a:0001".to_string(), "DP-3".to_string())]);
+    assert_eq!(p.replug, vec!["222a:0001".to_string()]);
+    assert!(p.turns.is_empty() && !p.wait);
+    // already tied in GNOME: keep that tie, still replug to drop the matrix
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(1), &[touch("222a:0001", "ILITEK ILITEK-TP", true)]);
+    assert!(p.ties.is_empty() && p.replug.len() == 1);
+}
+
+#[test]
+fn legacy_touch_setup_waits_for_an_unplugged_touchscreen() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|_| Some(1), &[touch("0eef:0001", "eGalax Inc. Touch", false)]);
+    assert!(p.wait && p.ties.is_empty() && p.replug.is_empty());
+}
+
+#[test]
+fn legacy_touch_setup_turns_back_a_screen_gnome_lost() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 3, "touch_device": "None"}}"#);
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(0), &[]);
+    assert_eq!(p.turns, vec![("DP-3".to_string(), 3)]);
+    // its screen unplugged: nothing to turn, and the touchscreen is not tied to a screen that is not there
+    let old = legacy(r#"{"DP-3": {"rotation": 3, "touch_device": "ILITEK ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|_| None, &[touch("222a:0001", "ILITEK ILITEK-TP", false)]);
+    assert!(p.turns.is_empty() && p.ties.is_empty() && !p.wait);
+    assert_eq!(p.replug.len(), 1);
+}

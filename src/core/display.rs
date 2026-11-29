@@ -269,8 +269,16 @@ pub fn rotate(connector: &str, rotation: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// True while the old SUIT touch matrix rule is in place (its move to GNOME's mapping has not finished).
+fn legacy_rule() -> bool {
+    Path::new(LEGACY_UDEV_RULE).exists()
+}
+
 /// With a single display, every touchscreen GNOME has not tied yet belongs to it: tie it, so the touch turns along.
 pub fn tie_lone_display(st: &MutterState) {
+    if legacy_rule() {
+        return; // GNOME's mapping on top of the old matrix would turn the touch twice
+    }
     if let [only] = st.monitors.as_slice() {
         for t in get_touchscreens().iter().filter(|t| touch_output(&t.id).is_none()) {
             map_touchscreen(&t.id, Some(only));
@@ -330,6 +338,10 @@ pub fn output_of(m: &PhysMonitor) -> Vec<String> {
 
 /// Set a touchscreen's `output`, or with None let GNOME pick again. Mutter applies it at once.
 pub fn set_touch_output(id: &str, out: Option<&[String]>) -> bool {
+    if out.is_some() && legacy_rule() {
+        log::warn!("Not tying touchscreen {}: the old SUIT touch matrix ({}) is still in place", id, LEGACY_UDEV_RULE);
+        return false;
+    }
     let schema = format!("org.gnome.desktop.peripherals.touchscreen:{}", touch_path(id));
     let ok = match out {
         Some(o) => gsettings_set(&schema, "output", &fmt_strv(o)),
@@ -376,37 +388,120 @@ fn replug_usb(t: &Touchscreen) -> bool {
     sudo_write("/sys/bus/usb/drivers/usb/bind", &line)
 }
 
-/// Older SUIT versions turned the touch with a fixed udev calibration matrix, re-applied at login. Mutter
-/// adds its display mapping on top of such a matrix, so: tie the saved touchscreen to its display, drop the
-/// rule (and replug the touchscreen so libinput forgets the matrix), the login autostart and the config.
-/// Returns false and keeps everything for a later try while the session or sudo is not there.
-pub fn migrate_legacy() -> bool {
+/// One screen in the old SUIT rotation config (~/.suit_rotation_config.json).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyScreen {
+    pub connector: String,
+    /// Mutter transform the old SUIT turned it to at every login
+    pub rotation: u32,
+    /// the touchscreen's name, empty for none
+    pub touch: String,
+}
+
+/// The old config: {"<connector>": {"rotation": 1 | "right", "touch_device": "<name>" | "None"}}.
+pub fn legacy_screens(cfg: &serde_json::Value) -> Vec<LegacyScreen> {
+    let rotation = |v: &serde_json::Value| -> u32 {
+        let r = match v {
+            serde_json::Value::String(s) => match s.trim().to_lowercase().as_str() {
+                "normal" => 0,
+                "right" => 1,
+                "inverted" => 2,
+                "left" => 3,
+                other => other.parse().unwrap_or(0),
+            },
+            v => v.as_i64().unwrap_or(0),
+        };
+        r.clamp(0, 3) as u32
+    };
+    cfg.as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(c, s)| {
+                    let t = s["touch_device"].as_str().unwrap_or("").trim();
+                    LegacyScreen { connector: c.clone(), rotation: rotation(&s["rotation"]), touch: if t.eq_ignore_ascii_case("none") { String::new() } else { t.into() } }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What moving an old setup to GNOME's mapping does.
+#[derive(Debug, Default, PartialEq)]
+pub struct LegacyPlan {
+    /// (touchscreen id, connector): tie these touchscreens (GNOME has none for them yet)
+    pub ties: Vec<(String, String)>,
+    /// touchscreen ids to replug once the rule is gone, so libinput forgets the matrix
+    pub replug: Vec<String>,
+    /// (connector, rotation): screens no longer turned the way the old SUIT kept them at login
+    pub turns: Vec<(String, u32)>,
+    /// a saved touchscreen is unplugged: keep the old setup (it still works for it) and try again later
+    pub wait: bool,
+}
+
+/// Plan the move from what is connected: `trans` is a connected screen's turn, `touches` the touchscreens as
+/// (id, name, already tied by GNOME).
+pub fn plan_legacy(old: &[LegacyScreen], trans: &dyn Fn(&str) -> Option<u32>, touches: &[(String, String, bool)]) -> LegacyPlan {
+    let mut p = LegacyPlan::default();
+    for s in old {
+        let cur = trans(&s.connector);
+        if cur.is_some_and(|c| c != s.rotation) {
+            p.turns.push((s.connector.clone(), s.rotation));
+        }
+        let name = norm(&s.touch);
+        if name.is_empty() {
+            continue;
+        }
+        let found = touches.iter().find(|(_, n, _)| {
+            let n = norm(n);
+            !n.is_empty() && (name.contains(&n) || n.contains(&name))
+        });
+        let Some((id, _, tied)) = found else {
+            p.wait = true;
+            continue;
+        };
+        if !p.replug.contains(id) {
+            p.replug.push(id.clone());
+        }
+        // with its screen unplugged there is nothing to tie it to: GNOME picks, as for any new touchscreen
+        if !tied && cur.is_some() && !p.ties.iter().any(|t| &t.0 == id) {
+            p.ties.push((id.clone(), s.connector.clone()));
+        }
+    }
+    p
+}
+
+/// Older SUIT versions turned the touch with a fixed udev calibration matrix and turned the screens again at
+/// every login (~/.config/autostart/suit-rotation.desktop runs `suit display --apply-boot`, which now lands
+/// here). Mutter adds its display mapping on top of such a matrix, so the matrix goes first: drop the rule
+/// and replug the touchscreens so libinput forgets it, then tie them to their screens in GNOME. While GNOME
+/// no longer turns a screen the saved way, the config and the login entry stay, and at login (`at_login`,
+/// as the old SUIT did) the screen is turned back; GNOME asks to keep it. Returns false while something is left.
+pub fn migrate_legacy(at_login: bool) -> bool {
     // SUIT_NO_HEAL=1: a test run next to an installed SUIT leaves its setup alone
     if std::env::var_os("SUIT_NO_HEAL").is_some() {
         return true;
     }
-    let rule = Path::new(LEGACY_UDEV_RULE).exists();
+    let rule = legacy_rule();
     let files: Vec<PathBuf> = [legacy_config(), legacy_autostart()].into_iter().filter(|p| p.exists()).collect();
     if !rule && files.is_empty() {
         return true;
     }
     let Some(st) = get_current_mutter_state(15) else { return false };
+    let old = legacy_screens(&read_json(legacy_config()).unwrap_or_default());
     let touches = get_touchscreens();
-    let cfg = read_json(legacy_config()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    let mut old: Vec<&Touchscreen> = Vec::new();
-    for (connector, s) in &cfg {
-        let name = norm(s["touch_device"].as_str().unwrap_or(""));
-        let found = touches.iter().find(|t| {
-            let n = norm(&t.name);
-            !name.is_empty() && !n.is_empty() && (name.contains(&n) || n.contains(&name))
-        });
-        let Some(t) = found else { continue };
-        old.push(t);
-        if touch_output(&t.id).is_none() {
-            if let Some(m) = st.monitors.iter().find(|m| &m.connector == connector) {
-                map_touchscreen(&t.id, Some(m));
-            }
+    let found: Vec<(String, String, bool)> = touches.iter().map(|t| (t.id.clone(), t.name.clone(), touch_output(&t.id).is_some())).collect();
+    let trans = |c: &str| st.logical.iter().find(|lm| lm.monitors.iter().any(|m| m == c)).map(|lm| lm.trans);
+    let plan = plan_legacy(&old, &trans, &found);
+    // first, like the old login did (and before any touchscreen replug, so the display change is done)
+    for (c, r) in plan.turns.iter().filter(|_| at_login) {
+        log::info!("{} is no longer turned the way the old SUIT kept it at login: turning it back", c);
+        if let Err(e) = rotate(c, *r) {
+            log::warn!("Could not turn {} back: {}", c, e);
         }
+    }
+    if plan.wait && rule {
+        log::info!("A touchscreen from the old SUIT touch setup is not connected: keeping that setup until it is");
+        return false;
     }
     if rule {
         let ok = |a: &[&str]| run(a, Some(20)).ok();
@@ -414,10 +509,20 @@ pub fn migrate_legacy() -> bool {
             log::warn!("Could not remove {}, trying again later", LEGACY_UDEV_RULE);
             return false;
         }
-        // libinput reads LIBINPUT_CALIBRATION_MATRIX only when the device appears
-        for t in old {
+        // the udev database drops the matrix now; libinput reads it only when a device appears
+        ok(&["sudo", "-n", "udevadm", "trigger", "--action=change", "--subsystem-match=input"]);
+        for t in touches.iter().filter(|t| plan.replug.contains(&t.id)) {
             replug_usb(t);
         }
+    }
+    for (id, c) in &plan.ties {
+        if let Some(m) = st.monitors.iter().find(|m| &m.connector == c) {
+            map_touchscreen(id, Some(m));
+        }
+    }
+    if !plan.turns.is_empty() {
+        log::info!("Keeping the old rotation config until GNOME keeps every screen turned the saved way");
+        return false;
     }
     for p in files {
         let _ = std::fs::remove_file(&p);

@@ -20,7 +20,7 @@ use std::rc::Rc;
 type Snapshot = (Option<MutterState>, Vec<(Touchscreen, Option<Vec<String>>)>, ks::Config);
 
 fn snapshot() -> Snapshot {
-    display::migrate_legacy();
+    display::migrate_legacy(false);
     let st = display::get_current_mutter_state(1);
     if let Some(st) = &st {
         display::tie_lone_display(st);

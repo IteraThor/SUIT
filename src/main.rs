@@ -94,7 +94,7 @@ fn display_cli(args: &[String]) -> i32 {
             0
         }
         // the login autostart of older SUIT versions
-        ["--apply-boot"] => i32::from(!d::migrate_legacy()),
+        ["--apply-boot"] => i32::from(!d::migrate_legacy(true)),
         ["--tie", id, target] => {
             let mons = d::get_current_mutter_state(1).map(|s| s.monitors).unwrap_or_default();
             let mon = mons.iter().find(|m| m.connector == *target);

@@ -124,7 +124,7 @@ pub fn apply_update(project: Option<&Path>) -> (bool, String) {
     ensure_dependencies();
     ensure_autodarts_service();
     ensure_camera_keeper();
-    super::display::migrate_legacy();
+    super::display::migrate_legacy(false);
     (true, "SUIT updated successfully.".into())
 }
 
