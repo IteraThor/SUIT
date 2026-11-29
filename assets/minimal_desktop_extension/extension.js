@@ -70,6 +70,9 @@ const HIDDEN_ITEMS = {
     'do not disturb toggle': qs => qs._doNotDisturb?.quickSettingsItems,
     'lock button': qs => qs._system?._systemItem?.child.get_children()
         .find(c => c.constructor.name === 'LockItem'),
+    // Suspend is the first entry GNOME adds to the Power Off menu (labels are translated)
+    'suspend entry': qs => qs._system?._systemItem?.child.get_children()
+        .find(c => c.constructor.name === 'ShutdownItem')?._items?.[0],
 };
 
 /* Keeps one shell actor hidden although the shell keeps syncing its visibility,

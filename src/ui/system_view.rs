@@ -186,7 +186,7 @@ impl SystemView {
         exp.add_css_class("status-pill-experimental");
         exp.set_valign(gtk::Align::Center);
         row_minimal.add_suffix(&exp);
-        gx.add(&row_minimal);
+        gs.add(&row_minimal);
         let nav_row = |t: &str, s: &str| {
             let r = super::helpers::action_row(&tr(t), &tr(s));
             r.set_activatable(true);
