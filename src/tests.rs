@@ -475,12 +475,13 @@ fn kiosk_screen_ids_and_pages() {
     assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Autodarts");
     let follow = crate::core::kiosk_screens::board_follow_url(" 11179e9c-be45-4c61-957e-b5f11ee70a5f ").unwrap();
     assert_eq!(follow, "https://play.autodarts.com/boards/11179e9c-be45-4c61-957e-b5f11ee70a5f/follow");
-    assert_eq!(page_label(&follow), "Autodarts board");
+    assert_eq!(page_label(&follow), "AD Board");
     assert!(crate::core::kiosk_screens::board_follow_url("").is_none());
     assert!(crate::core::kiosk_screens::board_follow_url("x/../y").is_none());
     assert_eq!(page_label("http://autoglow.local:8080/"), "AutoGlow");
-    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AutoGlow Studio");
-    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AutoGlow Dashboard");
+    assert_eq!(page_label("http://localhost:8080/"), "AutoGlow");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AG Studio");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AG Dashboard");
     assert_eq!(page_label("https://www.youtube.com/watch?v=1"), "youtube.com");
 }
 

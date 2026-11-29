@@ -21,9 +21,11 @@ const QS_RETRY_MS = 250;
 const QS_MAX_RETRIES = 40;
 
 // Quick settings buttons that open a web page; `icon` is a file in the extension folder
+// (`brand` picks the icon badge colours in stylesheet.css). AutoGlow runs on this PC: localhost, not
+// autoglow.local, which does not resolve here.
 const LINKS = [
-    { title: 'Autoglow 2', subtitle: 'Open web interface', url: 'http://autoglow.local:8080/', icon: 'autoglow-symbolic.svg' },
-    { title: 'Autodarts', subtitle: 'play.autodarts.com', url: 'https://play.autodarts.com/', icon: 'autodarts-symbolic.svg' },
+    { title: 'Autoglow 2', subtitle: 'Open web interface', url: 'http://localhost:8080/', icon: 'autoglow-symbolic.svg', brand: 'autoglow' },
+    { title: 'Autodarts', subtitle: 'play.autodarts.com', url: 'https://play.autodarts.com/', icon: 'autodarts-symbolic.svg', brand: 'autodarts' },
 ];
 // Same order as SUIT's own "open in browser": Chromium-based first, else the default browser
 const BROWSER_APP_IDS = ['chromium-browser.desktop', 'chromium.desktop', 'google-chrome.desktop', 'brave-browser.desktop'];
@@ -184,8 +186,9 @@ class DesktopDock {
     _apps() {
         const favorites = AppFavorites.getAppFavorites().getFavorites();
         const ids = new Set(favorites.map(app => app.get_id()));
+        // hidden apps (like SUIT's kiosk pages on other screens) stay out of the dock
         const running = Shell.AppSystem.get_default().get_running()
-            .filter(app => !ids.has(app.get_id()));
+            .filter(app => !ids.has(app.get_id()) && (app.get_app_info()?.should_show() ?? true));
         return [...favorites, ...running];
     }
 
@@ -238,8 +241,13 @@ class DesktopDock {
 const LinkToggle = GObject.registerClass(
 class LinkToggle extends QuickToggle {
     _init(link, gicon) {
-        // Always drawn "on" (blue, like an active Wi-Fi tile); clicking never unchecks it
-        super._init({ title: link.title, subtitle: link.subtitle, gicon, checked: true });
+        // A launcher card, not an on/off tile: rounded, a coloured app badge and an arrow that says
+        // "opens something", so it never looks like a toggle or a scene
+        super._init({ title: link.title, subtitle: link.subtitle, gicon, checked: false, toggle_mode: false });
+        this.add_style_class_name('suit-link-tile');
+        this.add_style_class_name(`suit-link-${link.brand}`);
+        this._icon.add_style_class_name('suit-link-badge');
+        this._box.add_child(new St.Icon({ icon_name: 'go-next-symbolic', style_class: 'suit-link-arrow', y_align: Clutter.ActorAlign.CENTER }));
         this.url = link.url;
     }
 });

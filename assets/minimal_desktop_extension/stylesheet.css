@@ -63,3 +63,39 @@
 .suit-wifi-button:checked:hover {
   background-color: color-mix(in srgb, -st-accent-color 85%, white);
 }
+
+/* Link buttons in quick settings (Autoglow 2, Autodarts): launcher cards, not toggles. A rounded dark card,
+   the app's icon on a coloured badge and an arrow, so they read as "open this" and stand apart from the
+   blue on/off pills and the scenes card. */
+.quick-toggle.suit-link-tile {
+  border-radius: 20px;
+  min-height: 60px;
+  color: white;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition-duration: 150ms;
+}
+.quick-toggle.suit-link-tile:hover { background-color: rgba(255, 255, 255, 0.11); }
+.quick-toggle.suit-link-tile:active { background-color: rgba(255, 255, 255, 0.16); }
+.quick-toggle.suit-link-tile > StBoxLayout { spacing: 12px; padding: 0 12px 0 10px; }
+.suit-link-tile .quick-toggle-title { font-weight: 800; }
+.suit-link-tile .quick-toggle-subtitle { color: rgba(255, 255, 255, 0.6); }
+
+.suit-link-badge {
+  icon-size: 20px;
+  padding: 9px;
+  border-radius: 13px;
+  color: white;
+  background-gradient-direction: vertical;
+}
+.suit-link-autoglow .suit-link-badge {
+  background-gradient-start: #ff8a3d;
+  background-gradient-end: #c2266f;
+}
+.suit-link-autodarts .suit-link-badge {
+  background-gradient-start: #3ec46d;
+  background-gradient-end: #1a7f4b;
+}
+
+.suit-link-arrow { icon-size: 14px; color: rgba(255, 255, 255, 0.45); }
+.suit-link-tile:hover .suit-link-arrow { color: white; }
