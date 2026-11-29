@@ -21,7 +21,11 @@ pub struct WinInner {
     pub toast_overlay: adw::ToastOverlay,
     pub nav: adw::NavigationView,
     pub btn_back: gtk::Button,
+    /// Settings gear, shown on the main menu only
+    btn_settings: gtk::Button,
     pub title: adw::WindowTitle,
+    /// A SUIT update was found (start-up check or Settings)
+    pub suit_update: Cell<bool>,
     pages: RefCell<HashMap<String, Rc<dyn Page>>>,
     menu: RefCell<Option<Rc<dyn Page>>>,
     last_visible: RefCell<Option<adw::NavigationPage>>,
@@ -83,6 +87,10 @@ impl Win {
         btn_back.set_size_request(30, 28);
         btn_back.set_visible(false);
         header.pack_start(&btn_back);
+        let btn_settings = gtk::Button::from_icon_name("emblem-system-symbolic");
+        btn_settings.add_css_class("flat");
+        btn_settings.set_tooltip_text(Some(&tr("Settings")));
+        header.pack_end(&btn_settings);
         let title = adw::WindowTitle::new(&tr("SUIT for Fedora"), "");
         header.set_title_widget(Some(&title));
         let nav = adw::NavigationView::new();
@@ -93,7 +101,9 @@ impl Win {
             toast_overlay,
             nav,
             btn_back,
+            btn_settings,
             title,
+            suit_update: Cell::new(false),
             pages: RefCell::new(HashMap::new()),
             menu: RefCell::new(None),
             last_visible: RefCell::new(None),
@@ -101,6 +111,8 @@ impl Win {
         }));
         let w2 = w.clone();
         w.btn_back.connect_clicked(move |_| w2.on_back_clicked());
+        let w2 = w.clone();
+        w.btn_settings.connect_clicked(move |_| w2.open_settings_page());
         let w2 = w.clone();
         w.nav.connect_visible_page_notify(move |_| w2.on_nav_changed());
         w.push_menu();
@@ -174,8 +186,9 @@ impl Win {
     fn push_menu(&self) {
         let m: Rc<dyn Page> = super::menu::MenuPage::new(self.clone());
         *self.last_visible.borrow_mut() = Some(m.nav().clone());
+        // set before replace(): on_nav_changed needs it to see the menu (no back arrow, gear shown)
+        *self.menu.borrow_mut() = Some(m.clone());
         self.nav.replace(&[m.nav().clone()]);
-        *self.menu.borrow_mut() = Some(m);
     }
 
     fn page_for(&self, np: &adw::NavigationPage) -> Option<Rc<dyn Page>> {
@@ -339,12 +352,14 @@ impl Win {
         match &page {
             Some(p) if !is_menu => {
                 self.btn_back.set_visible(true);
+                self.btn_settings.set_visible(false);
                 let t = p.title();
                 self.title.set_title(if t.is_empty() { tr("SUIT for Fedora") } else { t.to_string() }.as_str());
                 self.title.set_subtitle(&tr("SUIT for Fedora"));
             }
             _ => {
                 self.btn_back.set_visible(false);
+                self.btn_settings.set_visible(true);
                 self.title.set_title(&tr("SUIT for Fedora"));
                 self.title.set_subtitle("");
             }
@@ -391,6 +406,7 @@ impl Win {
         let _ = set_language(lang);
         self.window.set_title(Some(&tr("SUIT for Fedora")));
         self.btn_back.set_tooltip_text(Some(&tr("Back to Menu")));
+        self.btn_settings.set_tooltip_text(Some(&tr("Settings")));
         // A running Camera Optimizer job needs its page; it keeps the old language until restart
         let keep_opt = crate::core::hbvcal::oneclick::JOB.running();
         self.pages.borrow_mut().retain(|k, _| keep_opt && k == "camera_optimizer");
@@ -534,6 +550,17 @@ impl Win {
     }
     pub fn open_hw_overlay_page(&self) {
         self.open("hw_overlay", super::hw_overlay_view::HwOverlayView::new);
+    }
+
+    /// A SUIT update was found or installed: the menu's Update button and the Settings page follow.
+    pub fn set_suit_update(&self, available: bool) {
+        self.suit_update.set(available);
+        if let Some(m) = self.menu.borrow().as_ref() {
+            m.set_flag("suit_update", available);
+        }
+        if let Some(p) = self.cached("settings") {
+            p.set_flag("suit_update", available);
+        }
     }
 
     /// Main menu hook: AutoGlow update badge.

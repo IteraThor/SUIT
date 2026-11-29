@@ -3,6 +3,7 @@ pub mod i18n;
 pub mod logger;
 pub mod power;
 pub mod privileges;
+pub mod settings;
 pub mod remote_desktop;
 pub mod systemd;
 pub mod tailscale;

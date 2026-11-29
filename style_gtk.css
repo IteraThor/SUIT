@@ -409,22 +409,6 @@ button.update-available-btn {
 button.update-available-btn:hover { background: #f5c211; }
 
 
-/* Language switch in the main menu banner: one small flag of the other language */
-button.lang-flag-btn {
-    min-height: 0;
-    min-width: 0;
-    padding: 4px 6px;
-    border-radius: 4px;
-    background: none;
-}
-button.lang-flag-btn picture {
-    border-radius: 2px;
-    opacity: 0.7;
-}
-button.lang-flag-btn:hover picture {
-    opacity: 1;
-}
-
 /* Numbered step badge (Display Rotation with Touch Fix) */
 .step-badge {
     background-color: @accent_bg_color;
