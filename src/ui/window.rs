@@ -13,6 +13,11 @@ use std::time::{Duration, Instant};
 
 /// Large pages with a live view: they open the window maximized
 const CAMERA_PAGES: [&str; 2] = ["camera_controls", "camera_optimizer"];
+/// The main menu's size. Every page keeps it unless its content needs more room; then the window grows (up to
+/// the screen) instead of scrolling, and shrinks back on the next page.
+const BASE_SIZE: (i32, i32) = (760, 640);
+/// Pages that need a wider window than the menu: the focus tool's live views side by side
+const WIDE_PAGES: [(&str, i32); 1] = [("camera_focus", 940)];
 /// Longest the window stays open after a close request while a Camera Optimizer job runs
 const JOB_WAIT_S: u64 = 360;
 
@@ -41,22 +46,23 @@ impl std::ops::Deref for Win {
     }
 }
 
-fn screen_size() -> (i32, i32) {
-    gdk::Display::default()
-        .and_then(|d| d.monitors().item(0))
-        .and_then(|m| m.downcast::<gdk::Monitor>().ok())
+/// Size of the screen `window` is on (the first screen before it shows).
+fn screen_size(window: Option<&adw::ApplicationWindow>) -> (i32, i32) {
+    let display = gdk::Display::default();
+    let on = window.and_then(|w| w.surface()).zip(display.clone()).and_then(|(s, d)| d.monitor_at_surface(&s));
+    on.or_else(|| display.and_then(|d| d.monitors().item(0)).and_then(|m| m.downcast::<gdk::Monitor>().ok()))
         .map(|m| (m.geometry().width(), m.geometry().height()))
         .unwrap_or((1280, 800))
 }
 
 impl Win {
     pub fn new(app: &adw::Application) -> Win {
-        let (sw, sh) = screen_size();
+        let (sw, sh) = screen_size(None);
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title(tr("SUIT for Fedora"))
-            .default_width(840.min((sw - 60).max(560)))
-            .default_height(720.min((sh - 90).max(540)))
+            .default_width(BASE_SIZE.0.min((sw - 60).max(420)))
+            .default_height(BASE_SIZE.1.min((sh - 90).max(420)))
             .build();
         window.set_size_request(380, 420);
         window.set_icon_name(Some("de.iterathor.suit.gtk"));
@@ -359,7 +365,7 @@ impl Win {
     }
 
     fn adapt_window_size(&self, page: &adw::NavigationPage) {
-        let (sw, sh) = screen_size();
+        let (sw, sh) = screen_size(Some(&self.window));
         let (mw, mh) = ((sw - 60).max(420), (sh - 90).max(420));
         let tag = page.tag().map(|t| t.to_string()).unwrap_or_default();
         if CAMERA_PAGES.contains(&tag.as_str()) {
@@ -372,22 +378,56 @@ impl Win {
         if self.window.is_maximized() {
             self.window.unmaximize();
         }
-        let (w, h) = match tag.as_str() {
-            "main_menu" => (760, 640),
-            "camera_tools" => (740, 480),
-            "camera_focus" => (940, 640),
-            "autodarts" => (840, 680),
-            "screen_touch" => (760, 640),
-            "wireless_screen" => (760, 640),
-            "rotation" => (780, 700),
-            "kiosk" => (800, 900),
-            "settings" => (780, 760),
-            "system" => (800, 700),
-            "advanced_users" => (800, 720),
-            "hw_overlay" => (800, 880),
-            _ => (780, 680),
-        };
-        self.window.set_default_size(w.min(mw), h.min(mh));
+        let w = WIDE_PAGES.iter().find(|p| p.0 == tag).map_or(BASE_SIZE.0, |p| p.1).min(mw);
+        let h = self.wanted_height(page, w).clamp(BASE_SIZE.1.min(mh), mh);
+        log::debug!("window for {}: {}x{}", tag, w, h);
+        self.window.set_default_size(w, h);
+        // Content that comes in later (a page's state, a notice) grows the window once it is there; it never
+        // shrinks while the page stays open.
+        for ms in [300, 1200, 3000] {
+            let (me, p) = (self.clone(), page.clone());
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                if me.nav.visible_page().as_ref() != Some(&p) || me.window.is_maximized() || me.window.is_fullscreen() {
+                    return;
+                }
+                let (w, h) = (me.window.width(), me.window.height());
+                if w <= 0 {
+                    return; // not on screen yet
+                }
+                let need = me.wanted_height(&p, w).min(mh);
+                if need > h {
+                    log::debug!("window grows for {}: {}x{}", p.tag().unwrap_or_default(), w, need);
+                    me.window.set_default_size(w, need);
+                }
+            });
+        }
+    }
+
+    /// The window height that shows all of `page` at `width` without scrolling: the header plus the page with
+    /// every scroller in it as tall as its content.
+    fn wanted_height(&self, page: &adw::NavigationPage, width: i32) -> i32 {
+        fn scrollers(w: &gtk::Widget, out: &mut Vec<gtk::ScrolledWindow>) {
+            if let Some(s) = w.downcast_ref::<gtk::ScrolledWindow>() {
+                out.push(s.clone());
+            }
+            let mut c = w.first_child();
+            while let Some(x) = c {
+                scrollers(&x, out);
+                c = x.next_sibling();
+            }
+        }
+        let mut list = vec![];
+        scrollers(page.upcast_ref(), &mut list);
+        let kept: Vec<bool> = list.iter().map(|s| s.propagates_natural_height()).collect();
+        for s in &list {
+            s.set_propagate_natural_height(true);
+        }
+        let page_h = page.measure(gtk::Orientation::Vertical, width).1;
+        for (s, k) in list.iter().zip(kept) {
+            s.set_propagate_natural_height(k);
+        }
+        let header_h = self.nav.prev_sibling().map_or(0, |h| h.measure(gtk::Orientation::Vertical, width).1);
+        header_h + page_h
     }
 
     /// Switch the UI language: rebuild the main menu and drop cached pages so they rebuild on next open.
