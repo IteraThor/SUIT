@@ -1,19 +1,23 @@
-//! Display Rotation with Touch Fix, picture first: the screens as they are arranged (tap one to pick it), four
-//! poses to turn it, and a hand toggle that ties the touchscreen to it. GNOME then turns and places the touch
-//! with that screen in every orientation. A new tie is kept only once confirmed within 15 s; a rotation is
-//! confirmed in GNOME's own dialog.
-use super::helpers::{page_shell, run_async};
-use super::screen_picture::{draw_screen, hit, layout_rects, short_name, Mark};
+//! Display Rotation with Touch Fix, laid out like Kiosk Mode: the screens on the stage as they stand (tap one to
+//! pick it), a panel for the picked screen with a switch that ties the touchscreen to it, and four poses to turn
+//! it. GNOME then turns and places the touch with that screen in every orientation. A new tie is kept only once
+//! confirmed within 15 s; a rotation is confirmed in GNOME's own dialog.
+use super::helpers::{label, more_menu, page_shell, panel, run_async};
+use super::page_art::Art;
+use super::screen_picture::{draw_screen, Mark};
+use super::stage;
 use super::{Page, Win};
 use crate::core::display::{self, MutterState, Touchscreen};
 use crate::core::i18n::{tr, trf};
+use crate::core::kiosk_screens as ks;
 use adw::prelude::*;
-use gtk::{cairo, gio, glib};
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// The displays, and each touchscreen with the display GNOME keeps it on (None: automatic).
-type Snapshot = (Option<MutterState>, Vec<(Touchscreen, Option<Vec<String>>)>);
+/// The displays, each touchscreen with the display GNOME keeps it on (None: automatic), and the kiosk setup
+/// for the pages the screens show.
+type Snapshot = (Option<MutterState>, Vec<(Touchscreen, Option<Vec<String>>)>, ks::Config);
 
 fn snapshot() -> Snapshot {
     display::migrate_legacy();
@@ -25,7 +29,7 @@ fn snapshot() -> Snapshot {
         let out = display::touch_output(&t.id);
         (t, out)
     });
-    (st, touches.collect())
+    (st, touches.collect(), ks::load())
 }
 
 /// Connector of the display each touchscreen is tied to (None: automatic or unplugged).
@@ -33,44 +37,19 @@ fn tied(st: &MutterState, touches: &[(Touchscreen, Option<Vec<String>>)]) -> Vec
     touches.iter().map(|(_, o)| o.as_deref().and_then(|o| display::tied_monitor(o, &st.monitors)).map(|m| m.connector.clone())).collect()
 }
 
-/// A numbered step: badge and title, a short dim line under them, then its content.
-struct Step {
-    bx: gtk::Box,
-    title: gtk::Label,
-    sub: gtk::Label,
-}
-
-fn step(n: u32, title: &str, sub: &str) -> Step {
-    let bx = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let badge = gtk::Label::new(Some(&n.to_string()));
-    badge.add_css_class("step-badge");
-    badge.set_valign(gtk::Align::Center);
-    row.append(&badge);
-    let t = gtk::Label::new(Some(title));
-    t.set_xalign(0.0);
-    t.set_hexpand(true);
-    t.add_css_class("title-4");
-    row.append(&t);
-    bx.append(&row);
-    let s = super::helpers::wrap_label(sub, "dim-label");
-    s.set_xalign(0.0);
-    bx.append(&s);
-    Step { bx, title: t, sub: s }
-}
-
+const POSES: [(u32, &str); 4] = [(0, "0° Normal"), (1, "90° Right"), (2, "180° Inverted"), (3, "270° Left")];
 
 pub struct RotationView {
     nav: adw::NavigationPage,
     win: Win,
-    pick_title: gtk::Label,
-    pick_sub: gtk::Label,
-    picture: gtk::DrawingArea,
+    stage: gtk::Box,
+    hint: gtk::Label,
+    name: gtk::Label,
     info: gtk::Label,
+    touch_box: gtk::Box,
     touch_sub: gtk::Label,
     poses: gtk::Box,
-    pose_buttons: RefCell<Vec<gtk::Button>>,
-    touch_box: gtk::Box,
+    pose_buttons: Vec<gtk::Button>,
     data: RefCell<Snapshot>,
     selected: RefCell<String>,
     dialog: RefCell<Option<adw::AlertDialog>>,
@@ -93,84 +72,68 @@ impl RotationView {
     pub fn new(win: Win) -> Rc<dyn Page> {
         let (scrolled, main) = page_shell();
         let nav = adw::NavigationPage::builder().title(tr("Display Rotation with Touch Fix")).tag("rotation").child(&scrolled).build();
-        // 1: the screens as arranged, the picked one named under them
-        let s1 = step(1, &tr("Pick a screen"), &tr("Tap the screen you want to change."));
-        let frame = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        frame.add_css_class("tile-card");
-        let picture = gtk::DrawingArea::new();
-        picture.set_content_height(120);
-        picture.set_hexpand(true);
-        picture.set_cursor_from_name(Some("pointer"));
-        frame.append(&picture);
-        let info = gtk::Label::new(None);
-        info.add_css_class("dim-label");
-        frame.append(&info);
-        s1.bx.append(&frame);
-        main.append(&s1.bx);
-        // 2: the poses
-        let s2 = step(2, &tr("Turn it"), &tr("Tap the picture that stands like your screen. GNOME asks to keep it."));
+
+        // the stage, with "Tap a screen" in its corner when there is more than one
+        let over = gtk::Overlay::new();
+        over.set_margin_top(4);
+        let (frame, stage) = stage::new_stage();
+        over.set_child(Some(&frame));
+        let hint = label(&tr("Tap a screen"), "ip-caption");
+        hint.set_halign(gtk::Align::Start);
+        hint.set_valign(gtk::Align::Start);
+        hint.set_margin_start(18);
+        hint.set_margin_top(14);
+        over.add_overlay(&hint);
+        main.append(&over);
+
+        // the picked screen: its name, its touchscreens and a way out to GNOME's own settings
+        let sheet = panel(10);
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let texts = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        texts.set_hexpand(true);
+        let name = label("", "heading");
+        name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        texts.append(&name);
+        let info = label("", "dim-label");
+        info.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        texts.append(&info);
+        top.append(&texts);
+        let (more, _) = more_menu(vec![(
+            tr("Open GNOME Display Settings"),
+            Box::new(|| {
+                display::open_display_settings();
+            }),
+        )]);
+        top.append(&more);
+        sheet.append(&top);
+        let touch_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        sheet.append(&touch_box);
+        let touch_sub = label("", "caption dim-label");
+        touch_sub.set_xalign(0.0);
+        touch_sub.set_wrap(true);
+        sheet.append(&touch_sub);
+        main.append(&sheet);
+
+        // the poses
+        let turn = label(&tr("Turn it"), "heading");
+        turn.set_xalign(0.0);
+        turn.set_margin_top(6);
+        main.append(&turn);
         let poses = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         poses.set_homogeneous(true);
-        s2.bx.append(&poses);
-        main.append(&s2.bx);
-        // 3: the hand toggle
-        let s3 = step(3, &tr("Touch"), "");
-        let touch_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        s3.bx.append(&touch_box);
-        main.append(&s3.bx);
-        // a small way out to GNOME's own settings (resolution, arrangement)
-        let more = super::helpers::icon_button("preferences-desktop-display-symbolic", "Open GNOME Display Settings", "flat", -1, false);
-        more.set_halign(gtk::Align::Center);
-        more.connect_clicked(|_| {
-            display::open_display_settings();
-        });
-        main.append(&more);
-        let me = Rc::new(RotationView {
-            nav,
-            win,
-            pick_title: s1.title,
-            pick_sub: s1.sub,
-            picture,
-            info,
-            touch_sub: s3.sub,
-            poses,
-            pose_buttons: RefCell::new(vec![]),
-            touch_box,
-            data: RefCell::new((None, vec![])),
-            selected: RefCell::new(String::new()),
-            dialog: RefCell::new(None),
-            timer: RefCell::new(None),
-            watch: RefCell::new(None),
-        });
-        let w = Rc::downgrade(&me);
-        me.picture.set_draw_func(move |a, cr, aw, ah| {
-            if let Some(m) = w.upgrade() {
-                m.draw_picture(a, cr, aw as f64, ah as f64);
-            }
-        });
-        let click = gtk::GestureClick::new();
-        let w = Rc::downgrade(&me);
-        click.connect_released(move |g, _, x, y| {
-            let Some(m) = w.upgrade() else { return };
-            let hit = {
-                let data = m.data.borrow();
-                let Some(st) = &data.0 else { return };
-                let (aw, ah) = (g.widget().map_or(0, |a| a.width()) as f64, g.widget().map_or(0, |a| a.height()) as f64);
-                hit(st, aw, ah, x, y)
-            };
-            if let Some(c) = hit {
-                *m.selected.borrow_mut() = c;
-                m.update_controls();
-            }
-        });
-        me.picture.add_controller(click);
-        for (r, tip) in [(0u32, "0° Normal"), (1, "90° Right"), (2, "180° Inverted"), (3, "270° Left")] {
+        let mut pose_buttons = vec![];
+        for (r, text) in POSES {
             let b = gtk::Button::new();
-            b.add_css_class("touch-btn");
-            b.set_tooltip_text(Some(&tr(tip)));
+            b.add_css_class("ks-tile");
+            b.add_css_class("compact");
+            b.set_tooltip_text(Some(&tr(text)));
+            let inner = gtk::Box::new(gtk::Orientation::Vertical, 10);
+            inner.set_valign(gtk::Align::Center);
             let a = gtk::DrawingArea::new();
+            a.add_css_class("ks-pic");
             a.set_content_width(84);
             a.set_content_height(76);
+            a.set_halign(gtk::Align::Center);
             a.set_draw_func(move |a, cr, aw, ah| {
                 let (aw, ah) = (aw as f64, ah as f64);
                 let (w, h) = if r % 2 == 1 { (40.0, 58.0) } else { (58.0, 40.0) };
@@ -182,20 +145,44 @@ impl RotationView {
                 };
                 draw_screen(cr, [(aw - w) / 2.0 + dx, (ah - h) / 2.0 + dy, w, h], r, &a.color(), false, true, Mark::Picture, None);
             });
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 2);
             inner.append(&a);
-            let l = gtk::Label::new(Some(&tr(tip)));
-            l.add_css_class("caption");
+            let l = label(&tr(text), "heading");
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
             inner.append(&l);
             b.set_child(Some(&inner));
+            poses.append(&b);
+            pose_buttons.push(b);
+        }
+        main.append(&poses);
+        let foot = label(&tr("Tap the picture that stands like your screen. GNOME asks to keep it."), "caption dim-label");
+        foot.set_xalign(0.0);
+        foot.set_wrap(true);
+        main.append(&foot);
+
+        let me = Rc::new(RotationView {
+            nav,
+            win,
+            stage,
+            hint,
+            name,
+            info,
+            touch_box,
+            touch_sub,
+            poses,
+            pose_buttons,
+            data: RefCell::new((None, vec![], ks::Config::default())),
+            selected: RefCell::new(String::new()),
+            dialog: RefCell::new(None),
+            timer: RefCell::new(None),
+            watch: RefCell::new(None),
+        });
+        for (b, (r, _)) in me.pose_buttons.iter().zip(POSES) {
             let w = Rc::downgrade(&me);
             b.connect_clicked(move |_| {
                 if let Some(m) = w.upgrade() {
                     m.rotate(r);
                 }
             });
-            me.poses.append(&b);
-            me.pose_buttons.borrow_mut().push(b);
         }
         let m = me.clone();
         me.nav.connect_map(move |_| {
@@ -251,84 +238,94 @@ impl RotationView {
         self.update_controls();
     }
 
-    /// Pose buttons, hand toggles and the picture for the picked screen.
+    /// The stage: each screen showing its kiosk page, or the hand when its touchscreen is tied to it.
+    fn fill_stage(self: &Rc<Self>) {
+        let data = self.data.borrow();
+        let Some(st) = &data.0 else {
+            stage::fill(&self.stage, None, &[], "", Rc::new(|_| {}));
+            return;
+        };
+        let ties = tied(st, &data.1);
+        let screens: Vec<stage::Screen> = stage::shown(st)
+            .into_iter()
+            .map(|c| {
+                let touch = ties.contains(&Some(c.clone()));
+                let (art, page) = match data.2.screen_on(&c) {
+                    Some(s) => {
+                        let url = data.2.page(&s.id);
+                        (Art::of(&url), Some(ks::page_label(&url)))
+                    }
+                    None if touch => (Art::Touch, None),
+                    None => (Art::Desk, None),
+                };
+                let (tag, kind) = if touch { (tr("Touch"), "kiosk") } else { (String::new(), "") };
+                stage::Screen { connector: c, art, page, tag, tag_kind: kind }
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        let pick: Rc<dyn Fn(String)> = Rc::new(move |c| {
+            if let Some(m) = w.upgrade() {
+                *m.selected.borrow_mut() = c;
+                m.update_controls();
+            }
+        });
+        stage::fill(&self.stage, Some(st), &screens, &self.selected.borrow(), pick);
+        self.hint.set_visible(screens.len() > 1);
+    }
+
+    /// The stage, the panel and the poses for the picked screen.
     fn update_controls(self: &Rc<Self>) {
-        self.picture.queue_draw();
+        self.fill_stage();
         super::helpers::clear_box(&self.touch_box);
         let data = self.data.borrow();
         let sel = self.selected.borrow().clone();
         let Some(st) = &data.0 else {
-            self.pick_sub.set_label(&tr("No monitors detected via GNOME Mutter"));
+            self.name.set_label(&tr("No monitors detected via GNOME Mutter"));
+            self.info.set_label("");
+            self.touch_sub.set_visible(false);
             self.poses.set_sensitive(false);
             return;
         };
-        let several_screens = st.logical.len() > 1;
-        self.pick_title.set_label(&tr(if several_screens { "Pick a screen" } else { "Your screen" }));
-        self.pick_sub.set_label(&tr("Tap the screen you want to change."));
-        self.pick_sub.set_visible(several_screens);
+        self.name.set_label(&stage::name(Some(st), &sel));
         let mon = st.monitors.iter().find(|m| m.connector == sel);
         self.info.set_label(&mon.map_or(String::new(), |m| match &m.current {
-            Some(c) => format!("{} · {} · {}×{}", short_name(m), m.connector, c.w, c.h),
-            None => format!("{} · {}", short_name(m), m.connector),
+            Some(c) => format!("· {} · {}×{}", m.connector, c.w, c.h),
+            None => format!("· {}", m.connector),
         }));
         let trans = st.logical.iter().find(|lm| lm.monitors.first() == Some(&sel)).map(|lm| lm.trans);
         self.poses.set_sensitive(trans.is_some());
-        for (r, b) in self.pose_buttons.borrow().iter().enumerate() {
-            if trans == Some(r as u32) {
-                b.add_css_class("suggested-action");
-            } else {
-                b.remove_css_class("suggested-action");
-            }
+        for (r, b) in self.pose_buttons.iter().enumerate() {
+            if trans == Some(r as u32) { b.add_css_class("on") } else { b.remove_css_class("on") }
         }
         let ties = tied(st, &data.1);
         let several = data.1.len() > 1;
+        self.touch_sub.set_visible(true);
         self.touch_sub.set_label(&match ties.first() {
             None => tr("No touchscreen found. Rotation works without one."),
             Some(_) if several => tr("Tap each touchscreen that sits on this screen."),
             Some(Some(c)) if *c == sel => tr("Touch follows this screen, whichever way it stands."),
-            Some(Some(c)) => {
-                let name = st.monitors.iter().find(|m| &m.connector == c).map(short_name).unwrap_or_else(|| c.clone());
-                trf("Touch is on {screen} now. Tap to move it here.", &[("screen", &name)])
-            }
+            Some(Some(c)) => trf("Touch is on {screen} now. Tap to move it here.", &[("screen", &stage::name(Some(st), c))]),
             Some(None) => tr("Touch is not tied to a screen yet, so it may not turn along."),
         });
         for ((t, out), on) in data.1.iter().zip(ties) {
             let here = on.as_deref() == Some(sel.as_str());
-            let b = gtk::ToggleButton::new();
-            b.add_css_class("touch-btn");
-            b.set_size_request(-1, 56);
-            if here {
-                b.add_css_class("suggested-action");
-            }
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            row.set_halign(gtk::Align::Center);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             let i = gtk::Image::from_icon_name("touch-hand-symbolic");
-            i.set_pixel_size(28);
+            i.set_pixel_size(20);
             row.append(&i);
-            let text = if several { t.name.clone() } else { tr("Touch on this screen") };
-            row.append(&gtk::Label::new(Some(&text)));
-            if here {
-                row.append(&gtk::Image::from_icon_name("object-select-symbolic"));
-            }
-            b.set_child(Some(&row));
-            b.set_active(here);
+            let l = label(&if several { t.name.clone() } else { tr("Touch on this screen") }, "");
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&l);
+            let sw = gtk::Switch::new();
+            sw.set_valign(gtk::Align::Center);
+            sw.set_active(here);
+            row.append(&sw);
             let to = if here { None } else { st.monitors.iter().find(|m| m.connector == sel).map(display::output_of) };
             let (m, id, prev) = (self.clone(), t.id.clone(), out.clone());
-            b.connect_toggled(move |_| m.tie(id.clone(), prev.clone(), to.clone()));
-            self.touch_box.append(&b);
-        }
-    }
-
-    fn draw_picture(&self, a: &gtk::DrawingArea, cr: &cairo::Context, aw: f64, ah: f64) {
-        let data = self.data.borrow();
-        let Some(st) = &data.0 else { return };
-        let ties = tied(st, &data.1);
-        let (fg, accent) = (a.color(), adw::StyleManager::default().accent_color_rgba());
-        let sel = self.selected.borrow();
-        for (c, name, r, trans) in layout_rects(st, aw, ah) {
-            let lit = c == *sel;
-            let mark = if ties.contains(&Some(c.clone())) { Mark::Hand } else { Mark::Picture };
-            draw_screen(cr, r, trans, if lit { &accent } else { &fg }, lit, false, mark, Some(&name));
+            sw.connect_active_notify(move |_| m.tie(id.clone(), prev.clone(), to.clone()));
+            self.touch_box.append(&row);
         }
     }
 

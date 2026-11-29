@@ -5,9 +5,9 @@
 //!   its ⋮ → Adjust pages to pick each screen's page, from pictures or any address.
 //! The main screen (GNOME's primary display, most likely the touchscreen) is where apps open; one sign-in on
 //! it logs every kiosk screen in.
-use super::helpers::{alert, ask, run_async, warning_card};
+use super::helpers::{alert, ask, more_menu, run_async, warning_card};
 use super::page_art::{self, Art};
-use super::screen_picture::short_name;
+use super::stage;
 use super::Win;
 use crate::core::display::{self, MutterState};
 use crate::core::i18n::{tr, trf};
@@ -41,13 +41,6 @@ fn snapshot() -> Snap {
     Snap { st, master, touch, cfg, relogin, running }
 }
 
-/// The inches in a display's name: 27 for "HKC 27\"".
-fn diagonal(name: &str) -> Option<f64> {
-    let at = name.find('"')?;
-    let num: String = name[..at].chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<Vec<_>>().into_iter().rev().collect();
-    num.parse::<f64>().ok().filter(|d| (5.0..=120.0).contains(d))
-}
-
 fn label(t: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::new(Some(t));
     l.set_xalign(0.0);
@@ -56,43 +49,6 @@ fn label(t: &str, classes: &[&str]) -> gtk::Label {
         l.add_css_class(c);
     }
     l
-}
-
-fn tag(t: &str, kiosk: bool) -> gtk::Label {
-    let l = gtk::Label::new(Some(t));
-    l.add_css_class("ks-tag");
-    if kiosk {
-        l.add_css_class("kiosk");
-    }
-    l.set_valign(gtk::Align::Center);
-    l
-}
-
-/// A ⋮ menu: (label, action) items.
-fn more_menu(items: Vec<(String, Box<dyn Fn()>)>) -> gtk::MenuButton {
-    let btn = gtk::MenuButton::new();
-    btn.set_icon_name("view-more-symbolic");
-    btn.add_css_class("flat");
-    btn.add_css_class("circular");
-    btn.set_valign(gtk::Align::Center);
-    let bx = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let pop = gtk::Popover::new();
-    for (text, act) in items {
-        let b = gtk::Button::with_label(&text);
-        b.add_css_class("flat");
-        if let Some(c) = b.child() {
-            c.set_halign(gtk::Align::Start);
-        }
-        let p = pop.clone();
-        b.connect_clicked(move |_| {
-            p.popdown();
-            act();
-        });
-        bx.append(&b);
-    }
-    pop.set_child(Some(&bx));
-    btn.set_popover(Some(&pop));
-    btn
 }
 
 pub struct KioskScreens {
@@ -120,13 +76,7 @@ impl KioskScreens {
         root.append(&relogin);
         // the stage
         let overlay = gtk::Overlay::new();
-        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        frame.add_css_class("ks-stage");
-        let stage = gtk::Box::new(gtk::Orientation::Horizontal, 28);
-        stage.set_halign(gtk::Align::Center);
-        stage.set_valign(gtk::Align::End);
-        stage.set_hexpand(true);
-        frame.append(&stage);
+        let (frame, stage) = stage::new_stage();
         overlay.set_child(Some(&frame));
         let hint = label(&tr("Tap a screen"), &["dim-label", "caption"]);
         hint.set_visible(false);
@@ -225,34 +175,16 @@ impl KioskScreens {
     }
 
     fn screen_name(&self, connector: &str) -> String {
-        let data = self.data.borrow();
-        data.st.as_ref().and_then(|st| st.monitors.iter().find(|m| m.connector == connector)).map_or(connector.to_string(), short_name)
+        stage::name(self.data.borrow().st.as_ref(), connector)
     }
 
-    /// Size of a screen as it stands, in inches: its shape from its picture size, its size from the inches in
-    /// its name (27" next to 16" looks bigger); 24" 16:9 when unknown.
     fn shape(&self, connector: &str) -> (f64, f64) {
-        let data = self.data.borrow();
-        let st = data.st.as_ref();
-        let (w, h) = st
-            .and_then(|st| {
-                let lm = st.logical.iter().find(|lm| lm.monitors.iter().any(|c| c == connector))?;
-                let (w, h) = st.logical_size(lm, lm.trans);
-                (w > 0 && h > 0).then_some((w as f64, h as f64))
-            })
-            .unwrap_or((16.0, 9.0));
-        let inch = st.and_then(|st| st.monitors.iter().find(|m| m.connector == connector)).and_then(|m| diagonal(&m.display_name)).unwrap_or(24.0);
-        let hyp = (w * w + h * h).sqrt();
-        (inch * w / hyp, inch * h / hyp)
+        stage::shape(self.data.borrow().st.as_ref(), connector)
     }
 
     /// The connected screens, left to right as they stand.
     fn shown(&self) -> Vec<String> {
-        let data = self.data.borrow();
-        let Some(st) = &data.st else { return vec![] };
-        let mut lms: Vec<_> = st.logical.iter().collect();
-        lms.sort_by_key(|lm| (lm.x, lm.y));
-        lms.iter().filter_map(|lm| lm.monitors.first().cloned()).collect()
+        self.data.borrow().st.as_ref().map(stage::shown).unwrap_or_default()
     }
 
     fn render(self: &Rc<Self>, s: Snap) {
@@ -295,52 +227,31 @@ impl KioskScreens {
     }
 
     fn fill_stage(self: &Rc<Self>, shown: &[String]) {
-        while let Some(c) = self.stage.first_child() {
-            self.stage.remove(&c);
-        }
-        const MAX_H: f64 = 150.0;
-        const MAX_W: f64 = 500.0;
-        let sizes: Vec<(f64, f64)> = shown.iter().map(|c| self.shape(c)).collect();
-        let tallest = sizes.iter().map(|s| s.1).fold(1.0, f64::max);
-        let total: f64 = sizes.iter().map(|s| s.0).sum();
-        let gaps = 28.0 * shown.len().saturating_sub(1) as f64;
-        let scale = (MAX_H / tallest).min((MAX_W - gaps) / total.max(1.0));
-        let (master, sel) = (self.data.borrow().master.clone(), self.selected.borrow().clone());
-        for (c, (w, h)) in shown.iter().zip(sizes) {
-            let (art, page) = self.showing(c);
-            let kiosk = self.data.borrow().cfg.screen_on(c).is_some();
-            let b = gtk::Button::new();
-            b.add_css_class("flat");
-            b.add_css_class("ks-mon");
-            b.set_valign(gtk::Align::End);
-            let bx = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            bx.append(&page_art::monitor(art, page, (w * scale) as i32, (h * scale) as i32, *c == sel));
-            let name = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            name.set_halign(gtk::Align::Center);
-            name.append(&label(&self.screen_name(c), &["heading"]));
-            let main = master.as_ref() == Some(c);
-            let t = match (main, kiosk) {
-                (true, true) => tr("Main · Kiosk"),
-                (true, false) => tr("Main"),
-                (false, true) => tr("Kiosk"),
-                (false, false) => tr("Desktop"),
-            };
-            name.append(&tag(&t, kiosk));
-            bx.append(&name);
-            b.set_child(Some(&bx));
-            let (w, c2) = (Rc::downgrade(self), c.clone());
-            b.connect_clicked(move |_| {
-                let Some(m) = w.upgrade() else { return };
-                *m.selected.borrow_mut() = c2.clone();
-                // rebuilding the stage removes this button: do it after the click
-                glib::idle_add_local_once(move || {
-                    let shown = m.shown();
-                    m.fill_stage(&shown);
-                    m.fill_sheet();
-                });
-            });
-            self.stage.append(&b);
-        }
+        let master = self.data.borrow().master.clone();
+        let screens: Vec<stage::Screen> = shown
+            .iter()
+            .map(|c| {
+                let (art, page) = self.showing(c);
+                let kiosk = self.data.borrow().cfg.screen_on(c).is_some();
+                let tag = match (master.as_ref() == Some(c), kiosk) {
+                    (true, true) => tr("Main · Kiosk"),
+                    (true, false) => tr("Main"),
+                    (false, true) => tr("Kiosk"),
+                    (false, false) => tr("Desktop"),
+                };
+                stage::Screen { connector: c.clone(), art, page, tag, tag_kind: if kiosk { "kiosk" } else { "" } }
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        let pick: Rc<dyn Fn(String)> = Rc::new(move |c| {
+            let Some(m) = w.upgrade() else { return };
+            *m.selected.borrow_mut() = c;
+            let shown = m.shown();
+            m.fill_stage(&shown);
+            m.fill_sheet();
+        });
+        let sel = self.selected.borrow().clone();
+        stage::fill(&self.stage, self.data.borrow().st.as_ref(), &screens, &sel, pick);
     }
 
     /// The tapped screen's panel: kiosk or not, sound, and its page in the scene shown now.
@@ -423,7 +334,7 @@ impl KioskScreens {
                         m.set_main(&c);
                     }
                 }),
-            )]));
+            )]).0);
         }
         if kiosk.is_none() {
             self.sheet.append(&label(&tr("Switch Kiosk on to show a page on this screen."), &["dim-label"]));
@@ -479,7 +390,7 @@ impl KioskScreens {
                     }),
                 ));
             }
-            let more = more_menu(items);
+            let (more, _) = more_menu(items);
             more.set_halign(gtk::Align::End);
             more.set_valign(gtk::Align::End);
             more.set_margin_bottom(22);

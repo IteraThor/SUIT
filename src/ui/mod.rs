@@ -19,6 +19,7 @@ pub mod page_art;
 pub mod rotation_view;
 pub mod screen_picture;
 pub mod settings_view;
+pub mod stage;
 pub mod screen_touch_view;
 pub mod system_view;
 pub mod upgrade_repair;

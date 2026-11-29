@@ -419,17 +419,6 @@ button.banner-icon-btn image {
     -gtk-icon-size: 22px;
 }
 
-/* Numbered step badge (Display Rotation with Touch Fix) */
-.step-badge {
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
-    border-radius: 9999px;
-    min-width: 26px;
-    min-height: 26px;
-    font-weight: 800;
-    font-size: 14px;
-}
-
 button.page-chip {
     border-radius: 9999px;
     padding: 4px 12px;
@@ -439,7 +428,8 @@ button.page-chip {
 }
 button.page-chip.lit { background-color: @accent_bg_color; color: @accent_fg_color; }
 
-/* Kiosk Mode: the stage (screens as they stand), the tapped screen's panel and the scene tiles */
+/* Kiosk-style building blocks: the stage (a picture of the real thing), panels (ks-sheet), tiles, tags. Kiosk Mode
+   started them; AutoGlow 2, System Utilities, In-Page Controls and Display Rotation use them too. */
 .ks-stage {
     min-height: 230px;
     border-radius: 20px;
@@ -447,6 +437,11 @@ button.page-chip.lit { background-color: @accent_bg_color; color: @accent_fg_col
     background-image: radial-gradient(ellipse at 50% 120%, #2d3b55 0%, #1b1f2a 60%, #18181b 100%);
     border: 1px solid alpha(white, 0.07);
 }
+.ks-stage.ag-lit {
+    background-image: radial-gradient(ellipse at 20% 55%, alpha(#c64600, 0.5) 0%, alpha(#c64600, 0) 45%),
+                      radial-gradient(ellipse at 50% 120%, #2d3b55 0%, #1b1f2a 60%, #18181b 100%);
+}
+.ks-stage.hero { min-height: 0; padding: 22px 0; }
 button.ks-mon { padding: 4px; border-radius: 16px; background: none; }
 button.ks-mon:hover { background-color: alpha(white, 0.04); }
 .ks-tag { border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700; background-color: alpha(white, 0.08); color: alpha(white, 0.7); }
@@ -462,3 +457,40 @@ button.ks-tile.on { background-color: #f6f5f4; color: #1e1e1e; }
 button.ks-tile.on .ks-sub { color: alpha(#1e1e1e, 0.6); }
 .ks-tile-more.on { color: #1e1e1e; }
 button.ks-tile.add { background: none; border: 2px dashed alpha(white, 0.16); color: alpha(white, 0.6); }
+.ks-tag.ok { background-color: alpha(#2ec27e, 0.18); color: #57e389; }
+.ks-tag.warn { background-color: alpha(#e5a50a, 0.18); color: #f8e45c; }
+.ks-tag.bad { background-color: alpha(#e01b24, 0.2); color: #ff7b63; }
+button.ks-tile.compact { min-height: 0; padding: 12px 8px; }
+button.ks-tile .ks-pic { color: @window_fg_color; }
+button.ks-tile.on .ks-pic { color: #1e1e1e; }
+/* the page's one main action */
+button.light-btn { background-color: #f6f5f4; color: #1e1e1e; border-radius: 12px; min-height: 44px; padding-left: 20px; padding-right: 20px; font-weight: 800; }
+button.light-btn:hover { background-color: #ffffff; }
+button.light-btn:disabled { background-color: alpha(#f6f5f4, 0.35); color: alpha(#1e1e1e, 0.7); }
+/* row tiles: round icon, title and a dim line, then a switch, a button or a check */
+.ks-row { border-radius: 16px; background-color: alpha(@window_fg_color, 0.05); border: 1px solid alpha(white, 0.06); min-height: 64px; padding: 0 14px 0 12px; }
+button.ks-row { padding: 0 14px 0 12px; font-weight: normal; }
+button.ks-row:hover { background-color: alpha(@window_fg_color, 0.09); }
+.ks-icon { min-width: 40px; min-height: 40px; border-radius: 9999px; background-color: alpha(@window_fg_color, 0.07); }
+.ks-check { min-width: 28px; min-height: 28px; border-radius: 9999px; background-color: alpha(#2ec27e, 0.18); color: #57e389; }
+/* something waiting for the user (an update, an older copy): tinted in the accent colour */
+.ks-notice { background-color: alpha(@accent_bg_color, 0.14); border-color: alpha(@accent_bg_color, 0.3); }
+.ks-hero-title { font-size: 24px; font-weight: 800; }
+button.ks-menu-item.destructive { color: #ff7b63; }
+popover.ks-more > contents { padding: 6px; min-width: 200px; }
+/* tabs with the white look of a lit tile */
+.light-tabs toggle:checked { background-color: #f6f5f4; color: #1e1e1e; }
+/* In-Page Controls: the Autodarts header with SUIT's button and its menu */
+.ip-header { background-color: #2a2f3a; border-radius: 10px 10px 0 0; min-height: 48px; padding: 0 12px; }
+.ip-bar { background-color: alpha(white, 0.18); border-radius: 9999px; min-height: 9px; }
+.ip-power { min-width: 34px; min-height: 34px; border-radius: 9999px; background-color: alpha(#e01b24, 0.3); color: #ff7b63; box-shadow: 0 0 0 2px @accent_bg_color; }
+.ip-page { background-image: radial-gradient(circle at 50% 45%, #1d2b4f 0%, #0c1124 75%); border-radius: 0 0 10px 10px; min-height: 150px; }
+.ip-frame { border: 4px solid #0b0b0d; border-radius: 14px; }
+.ip-menu { background-color: #36363a; border-radius: 12px; border: 1px solid alpha(white, 0.08); padding: 6px; box-shadow: 0 8px 24px alpha(black, 0.5); }
+.ip-menu-row { min-height: 30px; padding: 0 10px 0 6px; font-size: 13px; }
+.ip-menu-row image { color: alpha(white, 0.8); }
+.ip-caption { font-size: 13px; color: alpha(white, 0.6); }
+.ks-exp { color: #f8e45c; }
+.ks-field { border-radius: 12px; background-color: alpha(@window_fg_color, 0.06); min-height: 44px; padding: 0 6px 0 14px; }
+.ks-field entry { background: none; box-shadow: none; outline: none; min-height: 40px; }
+button.ks-tile.lamp-on { background-color: #f8e45c; color: #1e1e1e; }

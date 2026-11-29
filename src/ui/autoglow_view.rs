@@ -1,6 +1,8 @@
 //! AutoGlow 2 Manager: install / replace older copies, service control, autostart, updates, repair, uninstall.
+//! Laid out like Kiosk Mode: a glowing board with the state and one main action, a ⋮ menu for the rest, and a
+//! notice for each thing waiting (an update, the browser extension, an older copy).
 use super::dialogs::community::DISCORD_URL;
-use super::helpers::{alert, ask, esc, group, icon_button, open_browser_url, page_shell, run_async, set_pill};
+use super::helpers::{alert, ask, label, light_button, more_menu, open_browser_url, page_shell, run_async, set_button_label, set_tag, tag, tile, Tile};
 use super::{Page, Win};
 use crate::core::autoglow::{self, AutoGlowStatus, ExtensionState, OldInstall, WEB_URL};
 use crate::core::i18n::{tr, trf};
@@ -11,14 +13,6 @@ use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
-
-fn compact(label: &str, css: &str) -> gtk::Button {
-    let b = gtk::Button::with_label(&tr(label));
-    b.set_valign(gtk::Align::Center);
-    b.add_css_class(css);
-    b.add_css_class("compact-btn");
-    b
-}
 
 fn short_path(p: &Path) -> String {
     let h = home().to_string_lossy().to_string();
@@ -33,6 +27,27 @@ fn describe_old(old: &[OldInstall]) -> String {
         .join(", ")
 }
 
+/// What the white button does.
+#[derive(Clone, Copy, PartialEq)]
+enum Main {
+    Install,
+    Repair,
+    Start,
+    Open,
+}
+
+/// A notice tile with one button at its end.
+fn notice(icon: &str, title: &str) -> (Tile, gtk::Button) {
+    let t = tile(icon, title);
+    t.root.add_css_class("ks-notice");
+    let b = gtk::Button::with_label("");
+    b.add_css_class("suggested-action");
+    b.add_css_class("pill");
+    t.end.append(&b);
+    t.root.set_visible(false);
+    (t, b)
+}
+
 pub struct AutoGlowView {
     nav: adw::NavigationPage,
     win: Win,
@@ -40,25 +55,35 @@ pub struct AutoGlowView {
     busy: Cell<bool>,
     loading: Cell<bool>,
     update_info: RefCell<Option<UpdateInfo>>,
-    row_status: adw::ActionRow,
+    stage: gtk::Box,
+    board: gtk::DrawingArea,
+    lit: Rc<Cell<bool>>,
     spinner: adw::Spinner,
-    pill: gtk::Label,
-    btn_open: gtk::Button,
-    row_install: adw::ActionRow,
-    btn_install: gtk::Button,
-    row_old: adw::ActionRow,
-    row_service: adw::ActionRow,
-    btn_start_stop: gtk::Button,
-    btn_restart: gtk::Button,
-    row_autostart: adw::SwitchRow,
-    row_ext: adw::ActionRow,
-    btn_ext: gtk::Button,
+    state_tag: gtk::Label,
+    info: gtk::Label,
+    main_btn: gtk::Button,
+    main: Cell<Main>,
+    more: gtk::MenuButton,
+    /// ⋮ items: check for updates, restart, stop, repair, browser extension, Discord, uninstall
+    items: Vec<gtk::Button>,
+    autostart_tile: gtk::Box,
+    autostart: gtk::Switch,
+    update_notice: Tile,
+    update_btn: gtk::Button,
+    ext_notice: Tile,
+    ext_btn: gtk::Button,
+    old_notice: Tile,
+    old_btn: gtk::Button,
     /// Re-checks the browser extension while the page is open
     ext_timer: RefCell<Option<glib::SourceId>>,
-    grp_software: adw::PreferencesGroup,
-    row_update: adw::ActionRow,
-    btn_update: gtk::Button,
 }
+
+const I_UPDATE: usize = 0;
+const I_RESTART: usize = 1;
+const I_STOP: usize = 2;
+const I_REPAIR: usize = 3;
+const I_EXT: usize = 4;
+const I_UNINSTALL: usize = 6;
 
 impl Page for AutoGlowView {
     fn nav(&self) -> &adw::NavigationPage {
@@ -73,75 +98,89 @@ impl AutoGlowView {
     pub fn new(win: Win) -> Rc<dyn Page> {
         let (scrolled, main) = page_shell();
         let nav = adw::NavigationPage::builder().title(tr("AutoGlow 2 Manager")).tag("autoglow").child(&scrolled).build();
-        let (beta, _) = super::helpers::warning_card(&tr("AutoGlow 2 is in beta and experimental. Stay updated on Discord."), true);
-        beta.add_css_class("warning-card");
-        let bd = compact("Discord", "secondary-btn");
-        bd.set_tooltip_text(Some(&tr("Open the IteraThor Discord")));
-        bd.connect_clicked(|_| {
-            open_browser_url(DISCORD_URL);
-        });
-        beta.append(&bd);
-        main.append(&beta);
-        let gm = group(&tr("AutoGlow 2"), "");
-        main.append(&gm);
-        let row_status = super::helpers::action_row(&tr("Status"), &tr("Checking..."));
-        let bs = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        bs.set_valign(gtk::Align::Center);
+
+        // the stage: the board in its LED ring, the name, the state and the main action
+        let overlay = gtk::Overlay::new();
+        let stage = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        stage.add_css_class("ks-stage");
+        stage.set_margin_top(4);
+        let lit = Rc::new(Cell::new(false));
+        let board = super::page_art::glow_board(216, lit.clone());
+        board.set_margin_start(14);
+        board.set_margin_top(14);
+        stage.append(&board);
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        side.set_valign(gtk::Align::Center);
+        side.set_hexpand(true);
+        side.set_margin_top(14);
+        side.set_margin_end(56);
+        let name = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        name.append(&label("AutoGlow 2", "ks-hero-title"));
+        name.append(&tag(&tr("BETA"), "warn"));
+        side.append(&name);
+        let state = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let spinner = adw::Spinner::new();
         spinner.set_visible(false);
-        bs.append(&spinner);
-        let pill = super::helpers::status_pill(&tr("Checking..."), "status-pill-checking");
-        bs.append(&pill);
-        let btn_open = icon_button("web-browser-symbolic", "Open", "suggested-action compact-btn", 36, false);
-        btn_open.set_valign(gtk::Align::Center);
-        btn_open.connect_clicked(|_| {
-            open_browser_url(WEB_URL);
-        });
-        bs.append(&btn_open);
-        row_status.add_suffix(&bs);
-        gm.add(&row_status);
-        let row_install = super::helpers::action_row(&tr("Install AutoGlow 2"), &tr("WLED lighting driven by your live games, with the AutoGlow Bridge browser extension."));
-        let btn_install = compact("Install", "suggested-action");
-        row_install.add_suffix(&btn_install);
-        gm.add(&row_install);
-        let row_old = super::helpers::action_row(&tr("Older AutoGlow 2 found"), "");
-        let btn_replace = compact("Replace", "suggested-action");
-        btn_replace.set_tooltip_text(Some(&tr("Remove the older copy and keep its profiles")));
-        row_old.add_suffix(&btn_replace);
-        gm.add(&row_old);
-        let row_service = super::helpers::action_row(&tr("Service"), "");
-        let bsv = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bsv.set_valign(gtk::Align::Center);
-        let btn_start_stop = compact("Stop", "secondary-btn");
-        btn_start_stop.set_size_request(80, -1);
-        bsv.append(&btn_start_stop);
-        let btn_restart = compact("Restart", "secondary-btn");
-        bsv.append(&btn_restart);
-        row_service.add_suffix(&bsv);
-        gm.add(&row_service);
-        let row_autostart = super::helpers::switch_row("Start on Boot", "");
-        gm.add(&row_autostart);
-        let row_ext = super::helpers::action_row(&tr("Browser Extension"), "");
-        let btn_ext = compact("Install", "secondary-btn");
-        row_ext.add_suffix(&btn_ext);
-        gm.add(&row_ext);
-        let gsw = group(&tr("Software"), "");
-        main.append(&gsw);
-        let row_update = super::helpers::action_row(&tr("Updates"), &tr("Not checked yet."));
-        let btn_update = compact("Check", "secondary-btn");
-        row_update.add_suffix(&btn_update);
-        gsw.add(&row_update);
-        let row_maint = super::helpers::action_row(&tr("Maintenance"), "");
-        let bm = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        bm.set_valign(gtk::Align::Center);
-        let btn_repair = compact("Repair", "secondary-btn");
-        btn_repair.set_tooltip_text(Some(&tr("Reinstall packages, the browser extension and the service. Settings are kept.")));
-        bm.append(&btn_repair);
-        let btn_uninstall = compact("Uninstall", "secondary-btn-destructive");
-        btn_uninstall.set_tooltip_text(Some(&tr("Remove the service and the browser extension")));
-        bm.append(&btn_uninstall);
-        row_maint.add_suffix(&bm);
-        gsw.add(&row_maint);
+        state.append(&spinner);
+        let state_tag = tag(&tr("Checking..."), "");
+        state.append(&state_tag);
+        side.append(&state);
+        let info = label("", "dim-label");
+        info.set_xalign(0.0);
+        info.set_wrap(true);
+        info.set_max_width_chars(44);
+        side.append(&info);
+        let main_btn = light_button("folder-download-symbolic", "Install");
+        main_btn.set_halign(gtk::Align::Start);
+        main_btn.set_margin_top(8);
+        side.append(&main_btn);
+        stage.append(&side);
+        overlay.set_child(Some(&stage));
+
+        let me_cell: Rc<RefCell<Option<Rc<AutoGlowView>>>> = Rc::new(RefCell::new(None));
+        let on = |f: fn(&Rc<AutoGlowView>)| -> Box<dyn Fn()> {
+            let c = me_cell.clone();
+            Box::new(move || {
+                if let Some(m) = c.borrow().as_ref() {
+                    f(m)
+                }
+            })
+        };
+        let (more, items) = more_menu(vec![
+            (tr("Check for Updates"), on(|m| m.check_updates(false))),
+            (tr("Restart"), on(|m| m.on_restart())),
+            (tr("Stop"), on(|m| m.on_start_stop())),
+            (tr("Repair"), on(|m| m.on_repair())),
+            (tr("Reinstall Browser Extension"), on(|m| m.on_extension())),
+            (tr("News on Discord"), Box::new(|| { open_browser_url(DISCORD_URL); })),
+            (tr("Uninstall"), on(|m| m.on_uninstall())),
+        ]);
+        items[I_REPAIR].set_tooltip_text(Some(&tr("Reinstall packages, the browser extension and the service. Settings are kept.")));
+        items[I_EXT].set_tooltip_text(Some(&tr("Removes AutoGlow Bridge from the browser and installs the latest version")));
+        items[I_UNINSTALL].add_css_class("destructive");
+        more.set_halign(gtk::Align::End);
+        more.set_valign(gtk::Align::Start);
+        more.set_margin_top(12);
+        more.set_margin_end(12);
+        overlay.add_overlay(&more);
+        main.append(&overlay);
+
+        let at = tile("system-shutdown-symbolic", &tr("Start with the PC"));
+        let autostart = gtk::Switch::new();
+        autostart.set_valign(gtk::Align::Center);
+        at.end.append(&autostart);
+        main.append(&at.root);
+
+        let (update_notice, update_btn) = notice("software-update-available-symbolic", "");
+        update_btn.set_label(&tr("Update"));
+        main.append(&update_notice.root);
+        let (ext_notice, ext_btn) = notice("folder-download-symbolic", "");
+        main.append(&ext_notice.root);
+        let (old_notice, old_btn) = notice("edit-copy-symbolic", &tr("Older AutoGlow 2 found"));
+        old_btn.set_label(&tr("Replace"));
+        old_btn.set_tooltip_text(Some(&tr("Remove the older copy and keep its profiles")));
+        main.append(&old_notice.root);
+
         let me = Rc::new(AutoGlowView {
             nav,
             win,
@@ -149,78 +188,44 @@ impl AutoGlowView {
             busy: Cell::new(false),
             loading: Cell::new(false),
             update_info: RefCell::new(None),
-            row_status,
+            stage,
+            board,
+            lit,
             spinner,
-            pill,
-            btn_open,
-            row_install,
-            btn_install,
-            row_old,
-            row_service,
-            btn_start_stop,
-            btn_restart,
-            row_autostart,
-            row_ext,
-            btn_ext,
+            state_tag,
+            info,
+            main_btn,
+            main: Cell::new(Main::Install),
+            more,
+            items,
+            autostart_tile: at.root,
+            autostart,
+            update_notice,
+            update_btn,
+            ext_notice,
+            ext_btn,
+            old_notice,
+            old_btn,
             ext_timer: RefCell::new(None),
-            grp_software: gsw,
-            row_update,
-            btn_update,
         });
+        *me_cell.borrow_mut() = Some(me.clone());
         let m = me.clone();
-        me.btn_install.connect_clicked(move |_| m.confirm_install("Installing...", true));
-        let m = me.clone();
-        me.btn_ext.connect_clicked(move |_| {
-            // The browser adds it a few seconds after the policy is written
-            let after: Box<dyn Fn(&Rc<AutoGlowView>)> = Box::new(|m| {
-                let m = m.clone();
-                super::helpers::once(15_000, move || m.refresh());
-            });
-            let missing = m.status.borrow().extension == Some(ExtensionState::Missing);
-            if missing {
-                m.run_task(Box::new(autoglow::install_extension), "Installing...", Some(after));
-            } else {
-                m.run_task(Box::new(autoglow::reinstall_extension), "Reinstalling...", Some(after));
+        me.main_btn.connect_clicked(move |_| match m.main.get() {
+            Main::Install => m.confirm_install("Installing...", true),
+            Main::Repair => m.on_repair(),
+            Main::Start => m.on_start_stop(),
+            Main::Open => {
+                open_browser_url(WEB_URL);
             }
         });
         let m = me.clone();
-        btn_replace.connect_clicked(move |_| m.confirm_install("Repairing...", false));
+        me.ext_btn.connect_clicked(move |_| m.on_extension());
         let m = me.clone();
-        btn_repair.connect_clicked(move |_| {
-            if !m.old_installs().is_empty() {
-                m.confirm_install("Repairing...", false);
-            } else {
-                m.run_task(Box::new(autoglow::install), "Repairing...", None);
-            }
-        });
+        me.old_btn.connect_clicked(move |_| m.confirm_install("Repairing...", false));
         let m = me.clone();
-        me.btn_start_stop.connect_clicked(move |_| {
-            let running = m.status.borrow().running;
-            m.run_task(
-                Box::new(move || {
-                    let ok = if running { autoglow::stop() } else { autoglow::start() };
-                    if !ok {
-                        return (false, tr("Failed changing the AutoGlow service state."));
-                    }
-                    (true, tr(if running { "AutoGlow stopped." } else { "AutoGlow started." }))
-                }),
-                if running { "Stopping..." } else { "Starting..." },
-                None,
-            );
-        });
+        me.update_btn.connect_clicked(move |_| m.on_update());
         let m = me.clone();
-        me.btn_restart.connect_clicked(move |_| {
-            m.run_task(
-                Box::new(|| {
-                    let ok = autoglow::restart();
-                    (ok, tr(if ok { "AutoGlow restarted." } else { "Failed restarting AutoGlow." }))
-                }),
-                "Restarting...",
-                None,
-            );
-        });
-        let m = me.clone();
-        me.row_autostart.connect_active_notify(move |r| {
+        me.autostart.connect_active_notify(move |r| {
             if m.loading.get() {
                 return;
             }
@@ -237,10 +242,6 @@ impl AutoGlowView {
                 m2.clone().refresh();
             });
         });
-        let m = me.clone();
-        me.btn_update.connect_clicked(move |_| m.on_update());
-        let m = me.clone();
-        btn_uninstall.connect_clicked(move |_| m.on_uninstall());
         let m = me.clone();
         me.nav.connect_map(move |_| {
             m.do_refresh(true);
@@ -304,29 +305,53 @@ impl AutoGlowView {
         self.status.borrow().old_installs.iter().filter(|o| !o.keep || o.active).cloned().collect()
     }
 
+    fn set_main(&self, main: Main) {
+        self.main.set(main);
+        let (icon, text) = match main {
+            Main::Install => ("folder-download-symbolic", "Install"),
+            Main::Repair => ("emblem-system-symbolic", "Repair"),
+            Main::Start => ("media-playback-start-symbolic", "Start"),
+            Main::Open => ("web-browser-symbolic", "Open AutoGlow"),
+        };
+        if let Some(img) = self.main_btn.child().and_then(|b| b.first_child()).and_downcast::<gtk::Image>() {
+            img.set_icon_name(Some(icon));
+        }
+        set_button_label(&self.main_btn, &tr(text));
+        self.main_btn.set_tooltip_text(if main == Main::Open { Some(trf("Open the web interface ({url})", &[("url", &WEB_URL)])) } else { None }.as_deref());
+    }
+
     fn apply_status(&self) {
         let s = self.status.borrow().clone();
         let old = self.old_installs();
+        let has_service = s.installed && s.service_present;
         if !s.installed && !old.is_empty() {
-            set_pill(&self.pill, &tr("Older Version"), "status-pill-pending");
-            self.row_status.set_subtitle(&esc(&trf("Found in {paths}.", &[("paths", &describe_old(&old))])));
-            self.row_install.set_subtitle(&tr("Removes the older AutoGlow 2 first. Your profiles, flows and settings are carried over."));
+            set_tag(&self.state_tag, &tr("Older Version"), "warn");
+            self.info.set_label(&format!(
+                "{} {}",
+                trf("Found in {paths}.", &[("paths", &describe_old(&old))]),
+                tr("Removes the older AutoGlow 2 first. Your profiles, flows and settings are carried over.")
+            ));
         } else if !s.installed {
-            set_pill(&self.pill, &tr("Not Installed"), "status-pill-checking");
-            self.row_status.set_subtitle(&esc(&if s.legacy {
+            set_tag(&self.state_tag, &tr("Not Installed"), "");
+            self.info.set_label(&if s.legacy {
                 tr("An AutoGlow 1 service was found. Installing replaces it.")
             } else {
-                trf("Installs into {path}.", &[("path", &short_path(&autoglow::default_dir()))])
-            }));
-            self.row_install.set_subtitle(&tr("WLED lighting driven by your live games, with the AutoGlow Bridge browser extension."));
+                format!(
+                    "{} {}",
+                    tr("WLED lighting driven by your live games, with the AutoGlow Bridge browser extension."),
+                    trf("Installs into {path}.", &[("path", &short_path(&autoglow::default_dir()))])
+                )
+            });
         } else if !s.service_present {
-            set_pill(&self.pill, &tr("No Service"), "status-pill-pending");
+            set_tag(&self.state_tag, &tr("No Service"), "warn");
         } else if s.running {
-            set_pill(&self.pill, &tr("Running"), "status-pill-running");
+            set_tag(&self.state_tag, &tr("Running"), "ok");
         } else if s.active_state == "activating" || s.active_state == "reloading" {
-            set_pill(&self.pill, &tr("Starting"), "status-pill-pending");
+            set_tag(&self.state_tag, &tr("Starting"), "warn");
+        } else if s.active_state == "failed" {
+            set_tag(&self.state_tag, &tr("Failed"), "bad");
         } else {
-            set_pill(&self.pill, &tr(if s.active_state == "failed" { "Failed" } else { "Stopped" }), "status-pill-stopped");
+            set_tag(&self.state_tag, &tr("Stopped"), "");
         }
         if s.installed {
             let mut parts = vec![];
@@ -336,65 +361,73 @@ impl AutoGlowView {
             if let Some(d) = &s.install_dir {
                 parts.push(short_path(d));
             }
-            self.row_status.set_subtitle(&esc(&parts.join(" · ")));
+            self.info.set_label(&parts.join(" · "));
         }
-        self.row_install.set_visible(!s.installed);
-        self.row_old.set_visible(s.installed && !old.is_empty());
-        if s.installed && !old.is_empty() {
-            self.row_old.set_subtitle(&esc(&trf("{paths}. Replacing removes it and keeps its profiles.", &[("paths", &describe_old(&old))])));
-        }
-        self.btn_open.set_visible(s.installed);
-        self.btn_open.set_sensitive(s.running && !self.busy.get());
-        self.btn_open.set_tooltip_text(Some(&if s.running { trf("Open the web interface ({url})", &[("url", &WEB_URL)]) } else { tr("Start the AutoGlow service to open it") }));
-        let has_service = s.installed && s.service_present;
-        self.row_service.set_visible(has_service);
-        self.row_autostart.set_visible(has_service);
-        self.row_ext.set_visible(has_service);
-        self.row_ext.set_subtitle(&esc(&match &s.extension {
-            Some(ExtensionState::Current(v)) => trf("AutoGlow Bridge {version} is installed in the browser, the latest version.", &[("version", v)]),
-            Some(ExtensionState::Outdated { latest, old_copy: true, .. }) => {
-                trf("The browser has AutoGlow Bridge from an older AutoGlow install. Update replaces it with version {latest}.", &[("latest", latest)])
-            }
-            Some(ExtensionState::Outdated { installed, latest, .. }) => {
-                trf("AutoGlow Bridge {installed} is installed, version {latest} is available.", &[("installed", installed), ("latest", latest)])
-            }
-            Some(ExtensionState::Missing) => tr("AutoGlow Bridge is not in the browser yet. Chrome, Chromium, Brave and Edge get it."),
-            None => tr("Start AutoGlow to install the AutoGlow Bridge extension."),
-        }));
-        let (label, css) = match &s.extension {
-            Some(ExtensionState::Current(_)) => ("Reinstall", "secondary-btn"),
-            Some(ExtensionState::Outdated { .. }) => ("Update", "suggested-action"),
-            Some(ExtensionState::Missing) => ("Install", "suggested-action"),
-            None => ("Install", "secondary-btn"),
-        };
-        self.btn_ext.set_label(&tr(label));
-        self.btn_ext.set_sensitive(s.extension.is_some());
-        self.btn_ext.set_tooltip_text(match &s.extension {
-            Some(ExtensionState::Current(_) | ExtensionState::Outdated { .. }) => Some(tr("Removes AutoGlow Bridge from the browser and installs the latest version")),
-            _ => None,
-        }.as_deref());
-        self.btn_ext.set_css_classes(&[css, "compact-btn"]);
-        self.grp_software.set_visible(s.installed);
-        self.row_update.set_visible(s.is_git || s.release);
-        self.btn_start_stop.set_label(&tr(if s.running { "Stop" } else { "Start" }));
-        self.btn_restart.set_sensitive(s.running);
+        self.set_main(if !s.installed {
+            Main::Install
+        } else if !s.service_present {
+            Main::Repair
+        } else if s.running {
+            Main::Open
+        } else {
+            Main::Start
+        });
+        self.lit.set(s.running);
+        self.board.queue_draw();
+        if s.running { self.stage.add_css_class("ag-lit") } else { self.stage.remove_css_class("ag-lit") }
+
+        self.items[I_UPDATE].set_visible(s.is_git || s.release);
+        self.items[I_RESTART].set_visible(has_service && s.running);
+        self.items[I_STOP].set_visible(has_service && s.running);
+        self.items[I_REPAIR].set_visible(s.installed);
+        self.items[I_EXT].set_visible(matches!(s.extension, Some(ExtensionState::Current(_))));
+        self.items[I_UNINSTALL].set_visible(s.installed);
+
+        self.autostart_tile.set_visible(has_service);
         self.loading.set(true);
-        self.row_autostart.set_active(s.enabled);
+        self.autostart.set_active(s.enabled);
         self.loading.set(false);
+
+        // the browser extension: a notice only when it is missing or older than the one AutoGlow serves
+        let ext = if has_service { s.extension.clone() } else { None };
+        match &ext {
+            Some(ExtensionState::Outdated { installed, latest, old_copy }) => {
+                self.ext_notice.title.set_label(&trf("Browser extension {version}", &[("version", latest)]));
+                self.ext_notice.set_sub(&if *old_copy {
+                    tr("The browser has AutoGlow Bridge from an older AutoGlow install.")
+                } else {
+                    trf("You have {version}", &[("version", installed)])
+                });
+                self.ext_btn.set_label(&tr("Update"));
+            }
+            Some(ExtensionState::Missing) => {
+                self.ext_notice.title.set_label(&tr("Browser extension"));
+                self.ext_notice.set_sub(&tr("AutoGlow Bridge is not in the browser yet. Chrome, Chromium, Brave and Edge get it."));
+                self.ext_btn.set_label(&tr("Install"));
+            }
+            _ => {}
+        }
+        self.ext_notice.root.set_visible(matches!(ext, Some(ExtensionState::Outdated { .. } | ExtensionState::Missing)));
+
+        self.old_notice.root.set_visible(s.installed && !old.is_empty());
+        if s.installed && !old.is_empty() {
+            self.old_notice.set_sub(&trf("{paths}. Replacing removes it and keeps its profiles.", &[("paths", &describe_old(&old))]));
+        }
+        let has_update = s.installed && self.update_info.borrow().as_ref().is_some_and(|i| i.has_update && i.error.is_none());
+        self.update_notice.root.set_visible(has_update && (s.is_git || s.release));
     }
 
     fn set_busy(&self, busy: bool, text: &str) {
         self.busy.set(busy);
-        self.btn_install.set_sensitive(!busy);
-        self.row_old.set_sensitive(!busy);
-        self.row_service.set_sensitive(!busy);
-        self.row_autostart.set_sensitive(!busy);
-        self.row_ext.set_sensitive(!busy);
-        self.grp_software.set_sensitive(!busy);
-        self.btn_open.set_sensitive(!busy);
+        self.main_btn.set_sensitive(!busy);
+        self.more.set_sensitive(!busy);
+        self.autostart_tile.set_sensitive(!busy);
+        self.update_notice.root.set_sensitive(!busy);
+        self.ext_notice.root.set_sensitive(!busy);
+        self.old_notice.root.set_sensitive(!busy);
         self.spinner.set_visible(busy);
         if busy {
-            set_pill(&self.pill, &tr(text), "status-pill-pending");
+            set_tag(&self.state_tag, &tr(text), "warn");
         }
     }
 
@@ -412,6 +445,54 @@ impl AutoGlowView {
             }
             m.clone().refresh();
         });
+    }
+
+    fn on_start_stop(self: &Rc<Self>) {
+        let running = self.status.borrow().running;
+        self.run_task(
+            Box::new(move || {
+                let ok = if running { autoglow::stop() } else { autoglow::start() };
+                if !ok {
+                    return (false, tr("Failed changing the AutoGlow service state."));
+                }
+                (true, tr(if running { "AutoGlow stopped." } else { "AutoGlow started." }))
+            }),
+            if running { "Stopping..." } else { "Starting..." },
+            None,
+        );
+    }
+
+    fn on_restart(self: &Rc<Self>) {
+        self.run_task(
+            Box::new(|| {
+                let ok = autoglow::restart();
+                (ok, tr(if ok { "AutoGlow restarted." } else { "Failed restarting AutoGlow." }))
+            }),
+            "Restarting...",
+            None,
+        );
+    }
+
+    fn on_repair(self: &Rc<Self>) {
+        if !self.old_installs().is_empty() {
+            self.confirm_install("Repairing...", false);
+        } else {
+            self.run_task(Box::new(autoglow::install), "Repairing...", None);
+        }
+    }
+
+    fn on_extension(self: &Rc<Self>) {
+        // The browser adds it a few seconds after the policy is written
+        let after: Box<dyn Fn(&Rc<AutoGlowView>)> = Box::new(|m| {
+            let m = m.clone();
+            super::helpers::once(15_000, move || m.refresh());
+        });
+        let missing = self.status.borrow().extension == Some(ExtensionState::Missing);
+        if missing {
+            self.run_task(Box::new(autoglow::install_extension), "Installing...", Some(after));
+        } else {
+            self.run_task(Box::new(autoglow::reinstall_extension), "Reinstalling...", Some(after));
+        }
     }
 
     /// Install or repair; with an older AutoGlow 2 around, first ask before it is removed.
@@ -472,54 +553,38 @@ impl AutoGlowView {
     }
 
     fn check_updates(self: &Rc<Self>, quiet: bool) {
-        self.row_update.set_subtitle(&tr("Checking for updates..."));
-        self.btn_update.set_sensitive(false);
+        self.items[I_UPDATE].set_sensitive(false);
+        if !quiet {
+            self.win.show_toast("Checking for updates...");
+        }
         let m = self.clone();
         run_async(autoglow::check_update, move |info| {
-            m.btn_update.set_sensitive(true);
+            m.items[I_UPDATE].set_sensitive(true);
             if let Some(e) = &info.error {
-                m.row_update.set_subtitle(&esc(&tr(e)));
-                m.set_update_button(false);
                 if !quiet {
                     m.win.show_toast(e);
                 }
                 *m.update_info.borrow_mut() = Some(info);
+                m.apply_status();
                 return;
             }
             m.win.set_autoglow_update(info.has_update);
             if info.has_update {
-                let mut t = if info.commits_behind == 1 { tr("1 update available.") } else { trf("{count} updates available.", &[("count", &info.commits_behind)]) };
-                if !info.latest_message.is_empty() {
-                    t += &format!(" {}", trf("Latest: {msg}", &[("msg", &info.latest_message)]));
-                }
-                m.row_update.set_subtitle(&esc(&t));
-            } else {
-                m.row_update.set_subtitle(&tr("AutoGlow 2 is up to date."));
-                if !quiet {
-                    m.win.show_toast("AutoGlow 2 is up to date.");
-                }
+                m.update_notice.title.set_label(&if info.commits_behind == 1 {
+                    tr("1 update available.")
+                } else {
+                    trf("{count} updates available.", &[("count", &info.commits_behind)])
+                });
+                m.update_notice.set_sub(&if info.latest_message.is_empty() { String::new() } else { trf("Latest: {msg}", &[("msg", &info.latest_message)]) });
+            } else if !quiet {
+                m.win.show_toast("AutoGlow 2 is up to date.");
             }
-            m.set_update_button(info.has_update);
             *m.update_info.borrow_mut() = Some(info);
+            m.apply_status();
         });
     }
 
-    fn set_update_button(&self, has: bool) {
-        self.btn_update.set_label(&tr(if has { "Update" } else { "Check" }));
-        if has {
-            self.btn_update.remove_css_class("secondary-btn");
-            self.btn_update.add_css_class("suggested-action");
-        } else {
-            self.btn_update.remove_css_class("suggested-action");
-            self.btn_update.add_css_class("secondary-btn");
-        }
-    }
-
     fn on_update(self: &Rc<Self>) {
-        if !self.update_info.borrow().as_ref().map(|i| i.has_update).unwrap_or(false) {
-            self.check_updates(false);
-            return;
-        }
         self.win.show_toast("Updating AutoGlow 2. Settings, flows and profiles are kept...");
         self.run_task(
             Box::new(autoglow::update),
@@ -527,8 +592,6 @@ impl AutoGlowView {
             Some(Box::new(|m: &Rc<AutoGlowView>| {
                 *m.update_info.borrow_mut() = None;
                 m.win.set_autoglow_update(false);
-                m.set_update_button(false);
-                m.row_update.set_subtitle(&tr("AutoGlow 2 is up to date."));
             })),
         );
     }

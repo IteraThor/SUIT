@@ -1,40 +1,8 @@
-//! Screens drawn as little monitors: the rotation page's picture and the Kiosk Mode cards.
-use crate::core::display::MutterState;
+//! Screens drawn as little monitors: the rotation page's poses and the Kiosk Mode cards.
 use gtk::{cairo, gdk};
 use std::f64::consts::{FRAC_PI_2, PI};
 
 pub use crate::core::kiosk_screens::short_name;
-
-/// The connector of the screen drawn at (x, y), in a picture `aw` x `ah` big.
-pub fn hit(st: &MutterState, aw: f64, ah: f64, x: f64, y: f64) -> Option<String> {
-    layout_rects(st, aw, ah).into_iter().find(|(_, _, r, _)| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]).map(|r| r.0)
-}
-
-/// Each logical monitor in the picture: (connector, short name, x, y, w, h, transform), fitted into aw x ah.
-pub fn layout_rects(st: &MutterState, aw: f64, ah: f64) -> Vec<(String, String, [f64; 4], u32)> {
-    let rects: Vec<(String, String, [f64; 4], u32)> = st
-        .logical
-        .iter()
-        .filter_map(|lm| {
-            let c = lm.monitors.first()?;
-            let m = st.monitors.iter().find(|m| &m.connector == c)?;
-            let name = short_name(m);
-            let (w, h) = st.logical_size(lm, lm.trans);
-            Some((c.clone(), name, [lm.x as f64, lm.y as f64, w as f64, h as f64], lm.trans))
-        })
-        .collect();
-    let (x0, y0) = rects.iter().fold((f64::MAX, f64::MAX), |a, r| (a.0.min(r.2[0]), a.1.min(r.2[1])));
-    let (x1, y1) = rects.iter().fold((f64::MIN, f64::MIN), |a, r| (a.0.max(r.2[0] + r.2[2]), a.1.max(r.2[1] + r.2[3])));
-    let (bw, bh) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
-    const PAD: f64 = 10.0;
-    let s = ((aw - 2.0 * PAD) / bw).min((ah - 2.0 * PAD) / bh);
-    let (ox, oy) = ((aw - bw * s) / 2.0, (ah - bh * s) / 2.0);
-    let gap = 5.0;
-    rects
-        .into_iter()
-        .map(|(c, n, r, t)| (c, n, [ox + (r[0] - x0) * s + gap, oy + (r[1] - y0) * s + gap, r[2] * s - 2.0 * gap, r[3] * s - 2.0 * gap], t))
-        .collect()
-}
 
 pub fn rgba(cr: &cairo::Context, c: &gdk::RGBA, a: f64) {
     cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64 * a);
