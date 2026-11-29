@@ -147,9 +147,9 @@ pub fn page_label(url: &str) -> String {
     if host.ends_with("autodarts.com") || host.ends_with("autodarts.io") {
         let path = rest[host.len()..].trim_end_matches('/');
         if path.starts_with("/boards/") && path.ends_with("/follow") {
-            "AD Board".into()
+            "AD Follow Board".into()
         } else {
-            "Autodarts".into()
+            "Play Autodarts".into()
         }
     } else if host.starts_with("autoglow") || host == "localhost:8080" || host == "127.0.0.1:8080" {
         let path = rest[host.len()..].trim_start_matches('/');

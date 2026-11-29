@@ -472,10 +472,10 @@ fn kiosk_screen_ids_and_pages() {
     assert_eq!(normalize_url("192.168.2.5/board"), "http://192.168.2.5/board");
     assert_eq!(normalize_url("  "), crate::core::kiosk_screens::DEFAULT_URL);
     assert_eq!(normalize_url("https://x.org/a"), "https://x.org/a");
-    assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Autodarts");
+    assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Play Autodarts");
     let follow = crate::core::kiosk_screens::board_follow_url(" 11179e9c-be45-4c61-957e-b5f11ee70a5f ").unwrap();
     assert_eq!(follow, "https://play.autodarts.com/boards/11179e9c-be45-4c61-957e-b5f11ee70a5f/follow");
-    assert_eq!(page_label(&follow), "AD Board");
+    assert_eq!(page_label(&follow), "AD Follow Board");
     assert!(crate::core::kiosk_screens::board_follow_url("").is_none());
     assert!(crate::core::kiosk_screens::board_follow_url("x/../y").is_none());
     assert_eq!(page_label("http://autoglow.local:8080/"), "AutoGlow");
