@@ -645,8 +645,8 @@ impl KioskScreens {
     }
 
     fn set_main(self: &Rc<Self>, connector: &str) {
-        let (m, c, name) = (self.clone(), connector.to_string(), self.screen_name(connector));
-        run_async(move || ks::set_main(&c), move |r| {
+        let (m, c, name, at) = (self.clone(), connector.to_string(), self.screen_name(connector), self.win.screen_connector());
+        run_async(move || ks::set_main(&c, at.as_deref()), move |r| {
             match r {
                 Ok(_) => m.win.show_toast(&trf("{screen} is the main screen now.", &[("screen", &name)])),
                 Err(e) => m.win.show_toast(&trf("Could not change the screen: {error}", &[("error", &e)])),

@@ -56,6 +56,12 @@ fn screen_size(window: Option<&adw::ApplicationWindow>) -> (i32, i32) {
 }
 
 impl Win {
+    /// The connector of the screen SUIT's window is on: where the user is, so GNOME asks there to keep a display change.
+    pub fn screen_connector(&self) -> Option<String> {
+        let d = gdk::Display::default()?;
+        d.monitor_at_surface(&self.window.surface()?)?.connector().map(String::from)
+    }
+
     pub fn new(app: &adw::Application) -> Win {
         let (sw, sh) = screen_size(None);
         let window = adw::ApplicationWindow::builder()

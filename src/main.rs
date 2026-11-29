@@ -105,7 +105,7 @@ fn display_cli(args: &[String]) -> i32 {
             i32::from(!d::map_touchscreen(id, mon))
         }
         ["--rotate", c, r] => match r.parse::<u32>() {
-            Ok(r @ 0..=3) => match d::rotate(c, r) {
+            Ok(r @ 0..=3) => match d::rotate(c, r, None) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("{}", e);
@@ -117,7 +117,7 @@ fn display_cli(args: &[String]) -> i32 {
                 2
             }
         },
-        ["--primary", c] => match d::set_primary(c) {
+        ["--primary", c] => match d::set_primary(c, None) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{}", e);
@@ -184,7 +184,7 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
             Some(id) => ks::set_scene_page(&ks::load().scene, &id, url).map_or_else(fail, |_| 0),
             None => fail(format!("{} is not a kiosk screen", c)),
         },
-        ["main", c] => ks::set_main(c).map_or_else(fail, |_| 0),
+        ["main", c] => ks::set_main(c, None).map_or_else(fail, |_| 0),
         ["signin"] => {
             println!("Log in in the browser window, then close it.");
             ks::sign_in().map_or_else(fail, |_| 0)

@@ -245,22 +245,81 @@ pub fn primary_layout(st: &MutterState, connector: &str) -> Option<Vec<LogicalCo
     })
 }
 
+/// Move the mouse pointer onto `connector`. GNOME opens its "Keep these display settings?" dialog on the
+/// screen with the pointer, and touch does not move it: on a touch kiosk that is often a screen the user
+/// cannot reach, so the change goes back after 20 s. Through a Mutter remote desktop session, the same way
+/// GNOME Remote Desktop moves it.
+fn point_at(st: &MutterState, connector: &str, new: &[LogicalConfig]) {
+    if st.logical.len() < 2 {
+        return; // one screen: the dialog is on it anyway
+    }
+    let Some((ax, ay)) = pointer_spot(st, connector, new) else { return };
+    let r = (|| -> Result<(), glib::Error> {
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
+        let call = |svc: &str, path: &str, iface: &str, method: &str, args: Option<Variant>| {
+            bus.call_sync(Some(svc), path, iface, method, args.as_ref(), None, gio::DBusCallFlags::NONE, 3000, gio::Cancellable::NONE)
+        };
+        let path = |v: Variant| v.child_value(0).str().unwrap_or_default().to_string();
+        let (rd, sc) = ("org.gnome.Mutter.RemoteDesktop", "org.gnome.Mutter.ScreenCast");
+        let (rds, scs) = (format!("{}.Session", rd), format!("{}.Session", sc));
+        let session = path(call(rd, "/org/gnome/Mutter/RemoteDesktop", rd, "CreateSession", None)?);
+        let id = call(rd, &session, "org.freedesktop.DBus.Properties", "Get", Some((rds.as_str(), "SessionId").to_variant()))?;
+        let id = id.child_value(0).as_variant().and_then(|v| v.str().map(String::from)).unwrap_or_default();
+        let res = (|| {
+            let opts = HashMap::from([("remote-desktop-session-id", id.to_variant())]);
+            let cast = path(call(sc, "/org/gnome/Mutter/ScreenCast", sc, "CreateSession", Some((opts,).to_variant()))?);
+            let stream = path(call(sc, &cast, &scs, "RecordMonitor", Some((connector, HashMap::<String, Variant>::new()).to_variant()))?);
+            call(rd, &session, &rds, "Start", None)?;
+            // A fresh virtual pointer (the first session after login) gets only part of the way per move,
+            // a screen boundary at a time: repeat it. Once there, a move changes nothing.
+            for _ in 0..5 {
+                call(rd, &session, &rds, "NotifyPointerMotionAbsolute", Some((stream.as_str(), ax, ay).to_variant()))?;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Ok(())
+        })();
+        let _ = call(rd, &session, &rds, "Stop", None);
+        res
+    })();
+    match r {
+        Ok(()) => log::info!("Moved the pointer onto {}, where GNOME will ask to keep the change", connector),
+        Err(e) => log::warn!("Could not move the pointer onto {}: {}", connector, e),
+    }
+}
+
+/// A spot on `connector` that stays on it in the `new` layout (same order as `st.logical`), where the screens
+/// right of or below a turned one move: the middle of where it is now and where it will be. In the screen's own
+/// pixels, as a Mutter remote desktop stream of it takes them.
+pub fn pointer_spot(st: &MutterState, connector: &str, new: &[LogicalConfig]) -> Option<(f64, f64)> {
+    let i = st.logical.iter().position(|lm| lm.monitors.iter().any(|m| m == connector))?;
+    let (lm, n) = (&st.logical[i], new.get(i)?);
+    let ((ow, oh), (nw, nh)) = (st.logical_size(lm, lm.trans), st.logical_size(lm, n.3));
+    let mid = |o: i32, os: i32, n: i32, ns: i32| {
+        let (a, b) = (o.max(n), (o + os).min(n + ns));
+        f64::from(if a < b { a + b } else { o + o + os }) / 2.0 - f64::from(o) // no overlap: its middle now
+    };
+    let scale = if st.logical_layout { lm.scale } else { 1.0 };
+    Some((mid(lm.x, ow, n.0, nw) * scale, mid(lm.y, oh, n.1, nh) * scale))
+}
+
 /// Make `connector` the primary display (top bar, dock, notifications, new windows). Persistent: GNOME Shell
-/// asks to keep it and goes back by itself after 20 s.
-pub fn set_primary(connector: &str) -> Result<(), String> {
+/// asks to keep it on `ask_on` (the screen the user is at; None: the new primary) and goes back by itself after 20 s.
+pub fn set_primary(connector: &str, ask_on: Option<&str>) -> Result<(), String> {
     let st = get_current_mutter_state(1).ok_or("Mutter DisplayConfig unavailable")?;
     let lms = primary_layout(&st, connector).ok_or_else(|| format!("{} is not an active display", connector))?;
+    point_at(&st, ask_on.unwrap_or(connector), &lms);
     apply_variant(&(st.serial, 2u32, lms, HashMap::<String, Variant>::new()).to_variant()).map_err(|e| e.message().to_string())?;
     log::info!("Made {} the primary display", connector);
     Ok(())
 }
 
 /// Turn one display (0 normal, 1 right, 2 inverted, 3 left). Persistent like GNOME Settings: GNOME Shell
-/// asks to keep it and goes back by itself after 20 s.
-pub fn rotate(connector: &str, rotation: u32) -> Result<(), String> {
+/// asks to keep it on `ask_on` (the screen the user is at; None: the turned one) and goes back by itself after 20 s.
+pub fn rotate(connector: &str, rotation: u32, ask_on: Option<&str>) -> Result<(), String> {
     let st = get_current_mutter_state(1).ok_or("Mutter DisplayConfig unavailable")?;
     tie_lone_display(&st);
     let lms = rotated_layout(&st, connector, rotation).ok_or_else(|| format!("{} is not an active display", connector))?;
+    point_at(&st, ask_on.unwrap_or(connector), &lms);
     apply_variant(&(st.serial, 2u32, lms, HashMap::<String, Variant>::new()).to_variant()).map_err(|e| {
         log::error!("Failed rotating {}: {}", connector, e);
         e.message().to_string()
@@ -495,7 +554,7 @@ pub fn migrate_legacy(at_login: bool) -> bool {
     // first, like the old login did (and before any touchscreen replug, so the display change is done)
     for (c, r) in plan.turns.iter().filter(|_| at_login) {
         log::info!("{} is no longer turned the way the old SUIT kept it at login: turning it back", c);
-        if let Err(e) = rotate(c, *r) {
+        if let Err(e) = rotate(c, *r, None) {
             log::warn!("Could not turn {} back: {}", c, e);
         }
     }

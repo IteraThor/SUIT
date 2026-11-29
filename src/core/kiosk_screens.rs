@@ -785,9 +785,10 @@ pub fn delete_scene(name: &str) -> bool {
     true
 }
 
-/// Make `connector` the main screen (GNOME's primary display, where apps and dialogs open).
-pub fn set_main(connector: &str) -> Result<(), String> {
-    display::set_primary(connector)
+/// Make `connector` the main screen (GNOME's primary display, where apps and dialogs open). GNOME asks to keep
+/// it on `ask_on`, the screen the user is at.
+pub fn set_main(connector: &str, ask_on: Option<&str>) -> Result<(), String> {
+    display::set_primary(connector, ask_on)
 }
 
 /// Sound is a start flag: the browser restarts.

@@ -335,9 +335,9 @@ impl RotationView {
         if current.is_none() || current == Some(rotation) {
             return;
         }
-        let m = self.clone();
+        let (m, at) = (self.clone(), self.win.screen_connector());
         run_async(
-            move || display::rotate(&connector, rotation),
+            move || display::rotate(&connector, rotation, at.as_deref()),
             move |res| {
                 if let Err(e) = res {
                     m.win.show_toast(&trf("Rotation failed: {error}", &[("error", &e)]));

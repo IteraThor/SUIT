@@ -435,6 +435,25 @@ fn rotation_keeps_layout_connected() {
 }
 
 #[test]
+fn keep_dialog_pointer_stays_on_the_users_screen() {
+    use crate::core::display::{pointer_spot, primary_layout, rotated_layout, LogicalMonitor, MutterState};
+    let lm = |c: &str, x, y| LogicalMonitor { x, y, scale: 1.0, trans: 0, primary: c == "A", monitors: vec![c.into()] };
+    // A 1920x1080 left of B 1280x800
+    let st = MutterState { serial: 1, monitors: vec![test_monitor("A", "A", 1920, 1080), test_monitor("B", "B", 1280, 800)], logical: vec![lm("A", 0, 0), lm("B", 1920, 0)], logical_layout: true };
+    let turned = rotated_layout(&st, "A", 1).unwrap();
+    // the turned screen keeps its corner: the middle of its part in both turns
+    assert_eq!(pointer_spot(&st, "A", &turned), Some((540.0, 540.0)));
+    // B moves left to 1080: a spot on B both now (1920..3200) and after (1080..2360)
+    assert_eq!(pointer_spot(&st, "B", &turned), Some((220.0, 400.0)));
+    // nothing moves: the middle
+    assert_eq!(pointer_spot(&st, "B", &primary_layout(&st, "B").unwrap()), Some((640.0, 400.0)));
+    // a scale 2 screen takes its own pixels
+    let st2 = MutterState { logical: vec![LogicalMonitor { scale: 2.0, ..lm("A", 0, 0) }, lm("B", 0, 540)], ..st.clone() };
+    assert_eq!(pointer_spot(&st2, "A", &rotated_layout(&st2, "A", 3).unwrap()), Some((540.0, 540.0)));
+    assert_eq!(pointer_spot(&st, "C", &turned), None);
+}
+
+#[test]
 fn touchscreen_follows_its_display() {
     use crate::core::display::{output_of, tied_monitor};
     let mons = vec![test_monitor("DP-1", "ANMITE", 1920, 1200), test_monitor("HDMI-1", "Other", 1920, 1080)];
