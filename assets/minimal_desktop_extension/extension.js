@@ -56,6 +56,9 @@ function whenQuickSettingsReady(callback) {
 // Each finder returns the actor (or list of actors) to hide; `qs` is the quick settings button
 const HIDDEN_ITEMS = {
     'accessibility icon': () => Main.panel.statusArea.a11y?.container,
+    // Only exists on machines with Bluetooth, so "not found" elsewhere is expected
+    'bluetooth icon': qs => qs._bluetooth?._indicator,
+    'bluetooth toggle': qs => qs._bluetooth?.quickSettingsItems,
     'microphone icon': qs => qs._volumeInput?._indicator,
     'microphone slider': qs => qs._volumeInput?.quickSettingsItems,
     'power mode icon': qs => qs._powerProfiles?._indicator,
