@@ -669,3 +669,45 @@ fn legacy_touch_setup_turns_back_a_screen_gnome_lost() {
     assert!(p.turns.is_empty() && p.ties.is_empty() && !p.wait);
     assert_eq!(p.replug.len(), 1);
 }
+
+#[test]
+fn autoglow_units_found_by_what_they_run() {
+    use crate::core::autoglow::unit_autoglow_folder as folder;
+    let home = std::env::temp_dir().join(format!("suit-agunits-{}", std::process::id()));
+    let dev = home.join("autoglow-dev");
+    std::fs::create_dir_all(dev.join("web")).unwrap();
+    std::fs::write(dev.join("autoglow"), "").unwrap();
+    let f = |t: &str| folder(t, &home);
+    assert_eq!(f("[Service]\nWorkingDirectory=%h/autoglow-dev\nExecStart=%h/autoglow-dev/autoglow\n"), Some(dev.clone()));
+    assert_eq!(f("[Service]\nExecStart=/bin/bash -c \"cd ~/autoglow-dev && ./autoglow\"\n"), Some(dev.clone()));
+    assert_eq!(f("[Service]\nWorkingDirectory=-~/autoglow-dev\nExecStart=/usr/bin/env python3 -m foo\n"), Some(dev.clone()));
+    // AutoGlow 1 / an old Python copy whose folder is gone
+    assert_eq!(f("[Service]\nExecStart=/usr/bin/python3 /opt/AutoGlow/server.py\n"), Some(std::path::PathBuf::from("/opt/AutoGlow")));
+    // The kiosk browser showing AutoGlow is not an AutoGlow
+    assert_eq!(f("[Service]\nExecStart=/usr/bin/chromium --app=http://localhost:8080 --user-data-dir=%h/.config/autoglow\n"), None);
+    assert_eq!(f("[Service]\nWorkingDirectory=%h\nExecStart=/usr/bin/python3 %h/tools/server.py\n"), None);
+    assert_eq!(f("[Unit]\nExecStart=%h/autoglow-dev/autoglow\n[Service]\nExecStart=/bin/true\n"), None);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn old_autoglow_copies_expire_after_30_days() {
+    use crate::core::autoglow::old_copy_expired as expired;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+    assert!(!expired("autoglow-dev-2026-11-29", today));
+    assert!(!expired("autoglow-2026-10-30", today));
+    assert!(expired("autoglow-2026-10-29", today));
+    assert!(expired("autoglow-dev-2026-01-02-3", today));
+    assert!(!expired("something-else", today));
+}
+
+#[test]
+fn autoglow_folder_still_used_by_a_service() {
+    use crate::core::autoglow::unit_mentions;
+    let home = std::path::Path::new("/home/u");
+    let dev = home.join("autoglow-dev");
+    assert!(unit_mentions("ExecStart=/usr/bin/chromium --load-extension=%h/autoglow-dev/chrome_extension x", &dev, home));
+    assert!(unit_mentions("WorkingDirectory=~/autoglow-dev\n", &dev, home));
+    assert!(!unit_mentions("ExecStart=%h/autoglow-dev2/autoglow\n", &dev, home));
+    assert!(!unit_mentions("ExecStart=/usr/bin/chromium --user-data-dir=%h/.autoglow-browser\n", &dev, home));
+}

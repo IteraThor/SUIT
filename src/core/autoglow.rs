@@ -21,8 +21,17 @@ const POLICY_FILES: [&str; 5] = [
 /// Files 2.1 tracked in git that are user data since 2.2; local edits to them block `git pull`
 const LEGACY_TRACKED_FILES: [&str; 2] = ["game_flows.json", "presets/Default.json"];
 const SETUP_TIMEOUT: u64 = 900;
-/// Everything AutoGlow 2 writes for the user lives in its own folder
-const USER_DATA: [&str; 8] = ["config.json", "config.json.bak", "game_flows.json", "game_flows.json.bak", "presets", "studio", "backups", "chrome_extension.key"];
+/// Everything AutoGlow 2 writes for the user lives in its own folder. chrome_extension.key decides the AutoGlow
+/// Bridge extension's ID, so carrying it over keeps the browser's extension connected.
+const USER_DATA: [&str; 12] = [
+    "config.json", "config.json.bak", "game_flows.json", "game_flows.json.bak", "presets", "club", "tournament", "studio", "defaults", "backups",
+    "chrome_extension.key", "classic.json",
+];
+/// Tracked in git: only filled in when missing, never overwritten (that would block the next `git pull`)
+const TRACKED_DATA: [&str; 1] = ["defaults"];
+const PORT: &str = "8080";
+/// Older copies moved out of the way are deleted this many days later
+const OLD_KEEP_DAYS: i64 = 30;
 /// Untracked files AutoGlow itself creates; anything else in a git checkout is someone's own work
 const RUNTIME_FILES: [&str; 20] = [
     "venv", ".venv", "__pycache__", "*.pyc", "*.log", "*.log.*", "config.json", "config.json.*", "game_flows.json", "game_flows.json.*",
@@ -40,6 +49,10 @@ fn staging_dir() -> PathBuf {
 fn backup_root() -> PathBuf {
     home().join(".local/share/suit/autoglow-backups")
 }
+/// Older AutoGlow copies are moved here as <folder>-<date> instead of being deleted at once
+pub fn old_copies_root() -> PathBuf {
+    home().join(".autoglow-old")
+}
 
 fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
@@ -50,21 +63,19 @@ pub fn is_autoglow2_dir(p: &Path) -> bool {
     p.join("server.py").is_file() && p.join("core/version.py").is_file()
 }
 
-/// Where AutoGlow's one-line installer (install.sh from a GitHub release) puts AutoGlow
-pub fn release_default_dir() -> PathBuf {
-    home().join("autoglow")
-}
-const INSTALLER_URL: &str = "https://github.com/IteraThor/Autoglow-2/releases/latest/download/install.sh";
 const RELEASES_API: &str = "https://api.github.com/repos/IteraThor/Autoglow-2/releases/latest";
 
-/// A folder from AutoGlow's one-line installer: the ready-built program and its installer, no source code.
-pub fn is_release_dir(p: &Path) -> bool {
-    p.join("autoglow").is_file()
-        && p.join("install.sh").is_file()
-        && p.join("web").is_dir()
-        && !p.join(".git").exists()
-        && !p.join("Cargo.toml").exists()
-        && !p.join("server.py").exists()
+/// The Rust AutoGlow 2: its built program or its source, next to the web interface. This is also what the one-line
+/// installer puts into ~/autoglow.
+fn is_rust_autoglow(p: &Path) -> bool {
+    p.join("web").is_dir()
+        && (p.join("autoglow").is_file()
+            || std::fs::read_to_string(p.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.replace(' ', "") == "name=\"autoglow\"")))
+}
+
+/// Any AutoGlow 2 folder: the Rust program, its source, or the older Python version
+pub fn is_autoglow_dir(p: &Path) -> bool {
+    is_autoglow2_dir(p) || is_rust_autoglow(p)
 }
 
 /// WorkingDirectory of autoglow.service, whatever it belongs to.
@@ -73,32 +84,45 @@ pub fn unit_dir() -> Option<PathBuf> {
     regex::Regex::new(r"(?m)^WorkingDirectory=(.+)$").unwrap().captures(&t).map(|c| PathBuf::from(c[1].trim()))
 }
 
-/// The AutoGlow 2 install SUIT manages: a git clone in the default folder, or a folder from the one-line
-/// installer (the one the service runs, else ~/autoglow). With both, the one the service runs wins.
+/// The AutoGlow 2 install SUIT manages: its git clone in ~/Autoglow-2. Every other copy is an older one.
 pub fn get_install_dir() -> Option<PathBuf> {
     let git = default_dir();
-    let git_ok = is_autoglow2_dir(&git) && git.join(".git").exists();
-    if let Some(u) = unit_dir() {
-        if git_ok && canon(&u) == canon(&git) {
-            return Some(git);
-        }
-        if is_release_dir(&u) {
-            return Some(u);
-        }
-    }
-    if git_ok {
-        return Some(git);
-    }
-    Some(release_default_dir()).filter(|r| is_release_dir(r))
+    (is_autoglow_dir(&git) && git.join(".git").exists()).then_some(git)
 }
 
-/// (pid, folder) of python processes running a server.py or start.py, e.g. a hand-started copy.
+/// The program a process runs, also for another user's process (then through sudo). An updated program that was
+/// renamed into place still shows its path.
+fn process_exe(pid: i32) -> Option<PathBuf> {
+    let link = format!("/proc/{}/exe", pid);
+    let s = match std::fs::read_link(&link) {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(_) => {
+            let r = run(&["sudo", "-n", "readlink", "--", &link], Some(5));
+            if !r.ok() {
+                return None;
+            }
+            r.stdout.trim().to_string()
+        }
+    };
+    Some(PathBuf::from(s.trim_end_matches(" (deleted)")))
+}
+
+/// (pid, folder) of running AutoGlows: the Rust `autoglow` program, or python running a server.py or start.py.
 fn autoglow_processes() -> Vec<(i32, PathBuf)> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir("/proc") else { return out };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Ok(pid) = name.parse::<i32>() else { continue };
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{}/exe", pid)) {
+            let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)"));
+            if exe.file_name().is_some_and(|n| n == "autoglow") {
+                if let Some(d) = exe.parent() {
+                    out.push((pid, d.to_path_buf()));
+                }
+                continue;
+            }
+        }
         let Ok(raw) = std::fs::read(format!("/proc/{}/cmdline", pid)) else { continue };
         let args: Vec<String> = String::from_utf8_lossy(&raw).split('\0').map(String::from).collect();
         if !args.first().map(|a| Path::new(a).file_name().map(|n| n.to_string_lossy().contains("python")).unwrap_or(false)).unwrap_or(false) {
@@ -122,8 +146,159 @@ fn autoglow_processes() -> Vec<(i32, PathBuf)> {
     out
 }
 
+/// The AutoGlow folder a systemd unit runs: the folder of an `autoglow` program or of a server.py it starts, or its
+/// WorkingDirectory when that is an AutoGlow folder. %h and ~ stand for `home`. None for every other unit.
+pub fn unit_autoglow_folder(text: &str, home: &Path) -> Option<PathBuf> {
+    let expand = |s: &str| -> PathBuf {
+        let s = s.replace("%h", &home.to_string_lossy());
+        match s.strip_prefix('~') {
+            Some("") => home.to_path_buf(),
+            Some(r) if r.starts_with('/') => home.join(&r[1..]),
+            _ => PathBuf::from(s),
+        }
+    };
+    let (mut section, mut wd, mut execs) = ("", None, vec![]);
+    for l in text.lines().map(str::trim) {
+        if l.starts_with('[') {
+            section = l;
+        } else if section == "[Service]" {
+            if let Some(v) = l.strip_prefix("WorkingDirectory=") {
+                let v = v.trim().trim_start_matches('-');
+                if !v.is_empty() {
+                    wd = Some(expand(v));
+                }
+            } else if let Some(v) = l.strip_prefix("ExecStart=") {
+                execs.push(v.trim());
+            }
+        }
+    }
+    for e in execs {
+        // `bash -c "cd ~/autoglow-dev && ./autoglow"` runs from the folder after cd
+        let mut cwd = wd.clone().unwrap_or_else(|| home.to_path_buf());
+        let mut after_cd = false;
+        let toks = e.split(|c: char| c.is_whitespace() || "'\";&|()".contains(c)).filter(|t| !t.is_empty());
+        for (i, tok) in toks.enumerate() {
+            // ExecStart's own prefixes (-@:+!) only on the program; later dashes are options
+            let tok = if i == 0 { tok.trim_start_matches(['-', '@', ':', '+', '!']) } else { tok };
+            if tok.starts_with('-') {
+                continue;
+            }
+            let p = expand(tok);
+            let p = if p.is_absolute() { p } else { cwd.join(p) };
+            if after_cd {
+                cwd = p;
+                after_cd = false;
+                continue;
+            }
+            after_cd = tok == "cd";
+            let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+            match p.file_name().and_then(|n| n.to_str()) {
+                // The program itself, not an option or a path that merely ends in "autoglow"
+                Some("autoglow") if i == 0 || p.is_file() => return Some(dir),
+                // AutoGlow 1 had a server.py too, in a folder named after it
+                Some("server.py" | "start.py") if is_autoglow_dir(&dir) || dir.to_string_lossy().to_lowercase().contains("autoglow") => {
+                    return Some(dir)
+                }
+                _ if p.is_dir() && is_autoglow_dir(&p) => return Some(p),
+                _ => {}
+            }
+        }
+    }
+    wd.filter(|w| is_autoglow_dir(w))
+}
+
+/// A systemd service that runs another AutoGlow next to SUIT's autoglow.service.
+#[derive(Debug, Clone)]
+pub struct OldUnit {
+    pub name: String,
+    pub file: PathBuf,
+    /// A `systemctl --user` unit of this user
+    pub user: bool,
+    pub folder: PathBuf,
+}
+
+/// Every system and user service that runs an AutoGlow, except SUIT's autoglow.service running ~/Autoglow-2.
+/// Decided by what the unit runs, never by its name: autoglow-browser and the like are left alone.
+pub fn find_old_units() -> Vec<OldUnit> {
+    let own = canon(&default_dir());
+    let mut out = vec![];
+    for (file, name, user, text) in unit_files() {
+        let Some(folder) = unit_autoglow_folder(&text, &home()) else { continue };
+        if !user && name == SERVICE_NAME && canon(&folder) == own {
+            continue;
+        }
+        out.push(OldUnit { name, file, user, folder });
+    }
+    out
+}
+
+/// (file, name, user unit, text) of the system services and this user's services. Masked units link to /dev/null
+/// and read as empty.
+fn unit_files() -> Vec<(PathBuf, String, bool, String)> {
+    let mut out = vec![];
+    for (dir, user) in [(PathBuf::from("/etc/systemd/system"), false), (home().join(".config/systemd/user"), true)] {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+            if let Some(text) = name.ends_with(".service").then(|| std::fs::read_to_string(&file).ok()).flatten() {
+                out.push((file, name, user, text));
+            }
+        }
+    }
+    out
+}
+
+/// Does the unit text name `folder` (or a file in it)? %h and ~ stand for `home`.
+pub fn unit_mentions(text: &str, folder: &Path, home: &Path) -> bool {
+    let h = home.to_string_lossy();
+    let t = text.replace("%h", &h).replace("~/", &format!("{}/", h));
+    let p = folder.to_string_lossy();
+    t.match_indices(p.as_ref()).any(|(i, _)| t[i + p.len()..].chars().next().is_none_or(|c| c == '/' || c.is_whitespace() || "\"';:,=".contains(c)))
+}
+
+/// Services other than `removed` that still use `folder`, e.g. a kiosk browser loading the extension from it.
+/// Such a folder stays where it is.
+fn units_using(folder: &Path, removed: &[OldUnit]) -> Vec<String> {
+    let c = canon(folder);
+    unit_files()
+        .into_iter()
+        .filter(|(f, ..)| !removed.iter().any(|u| u.file == *f))
+        .filter(|(_, _, _, t)| unit_mentions(t, folder, &home()) || unit_mentions(t, &c, &home()))
+        .map(|(_, n, ..)| n)
+        .collect()
+}
+
+/// (pid, program) of every process listening on AutoGlow's port 8080.
+fn port_listeners() -> Vec<(i32, PathBuf)> {
+    let filter = format!("sport = :{}", PORT);
+    // Without root, ss leaves out the processes of other users
+    let mut r = run(&["sudo", "-n", "ss", "-ltnpH", &filter], Some(10));
+    if !r.ok() {
+        r = run(&["ss", "-ltnpH", &filter], Some(10));
+    }
+    let mut pids: Vec<i32> = regex::Regex::new(r"pid=(\d+)").unwrap().captures_iter(&r.stdout).filter_map(|c| c[1].parse().ok()).collect();
+    pids.sort();
+    pids.dedup();
+    pids.into_iter().map(|p| (p, process_exe(p).unwrap_or_default())).collect()
+}
+
+/// The AutoGlow folder a process on port 8080 runs from; None when it is not an AutoGlow.
+fn listener_folder(pid: i32, exe: &Path) -> Option<PathBuf> {
+    if exe.file_name().is_some_and(|n| n == "autoglow") {
+        return exe.parent().map(Path::to_path_buf);
+    }
+    autoglow_processes().into_iter().find(|(p, _)| *p == pid).map(|(_, d)| d)
+}
+
+fn own_program() -> PathBuf {
+    canon(&default_dir()).join("autoglow")
+}
+
+/// Older Python installs (and checkouts that still have server.py) anywhere below `root`
 fn walk(root: &Path, depth: usize, max: usize, out: &mut Vec<PathBuf>) {
-    if root.join("server.py").is_file() && is_autoglow2_dir(root) {
+    if is_autoglow2_dir(root) {
         out.push(root.to_path_buf());
         return;
     }
@@ -142,14 +317,18 @@ fn walk(root: &Path, depth: usize, max: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every AutoGlow 2 copy on this computer except the one SUIT manages.
+/// Every AutoGlow 2 copy on this computer except the one SUIT manages: what a service runs, what is running,
+/// ~/autoglow from the one-line installer, ~/autoglow-dev and older Python installs.
 pub fn find_old_installs() -> Vec<PathBuf> {
     let managed = get_install_dir();
     let mut cands = Vec::new();
     if let Some(u) = unit_dir() {
         cands.push(u);
     }
+    cands.extend(find_old_units().into_iter().map(|u| u.folder));
     cands.extend(autoglow_processes().into_iter().map(|(_, d)| d));
+    cands.extend(port_listeners().into_iter().filter_map(|(p, e)| listener_folder(p, &e)));
+    cands.extend(["autoglow", "autoglow-dev"].map(|n| home().join(n)));
     if managed.is_none() {
         cands.push(default_dir());
     }
@@ -165,7 +344,7 @@ pub fn find_old_installs() -> Vec<PathBuf> {
         .into_iter()
         .filter(|c| {
             let k = canon(c);
-            is_autoglow2_dir(c) && seen.insert(k.clone()) && Some(&k) != managed_c.as_ref() && k != staging
+            is_autoglow_dir(c) && seen.insert(k.clone()) && Some(&k) != managed_c.as_ref() && k != staging
         })
         .collect()
 }
@@ -199,13 +378,15 @@ fn has_local_work(p: &Path) -> bool {
 }
 
 pub fn get_version(dir: &Path) -> String {
-    if is_release_dir(dir) {
-        // Prints "AutoGlow 2 v0.33.1"
-        let r = run(&[&dir.join("autoglow").to_string_lossy(), "version"], Some(10));
-        return r.stdout.trim().rsplit(" v").next().filter(|_| r.ok()).unwrap_or_default().to_string();
+    if let Ok(t) = std::fs::read_to_string(dir.join("core/version.py")) {
+        return regex::Regex::new(r#"__version__\s*=\s*["']([^"']+)["']"#).unwrap().captures(&t).map(|c| c[1].to_string()).unwrap_or_default();
     }
-    let Ok(t) = std::fs::read_to_string(dir.join("core/version.py")) else { return String::new() };
-    regex::Regex::new(r#"__version__\s*=\s*["']([^"']+)["']"#).unwrap().captures(&t).map(|c| c[1].to_string()).unwrap_or_default()
+    if !dir.join("autoglow").is_file() {
+        return String::new();
+    }
+    // Prints "AutoGlow 2 v0.33.1"
+    let r = run(&[&dir.join("autoglow").to_string_lossy(), "version"], Some(10));
+    r.stdout.trim().rsplit(" v").next().filter(|_| r.ok()).unwrap_or_default().to_string()
 }
 
 #[derive(Debug, Clone)]
@@ -214,18 +395,19 @@ pub struct OldInstall {
     pub version: String,
     pub keep: bool,
     pub active: bool,
+    /// Services that run it
+    pub units: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct AutoGlowStatus {
     pub installed: bool,
     pub legacy: bool,
+    /// Other AutoGlow copies and the services that run them; installing or updating removes them
     pub old_installs: Vec<OldInstall>,
     pub install_dir: Option<PathBuf>,
     pub version: String,
     pub is_git: bool,
-    /// Installed by AutoGlow's one-line installer: updated from the GitHub releases, not with git
-    pub release: bool,
     pub service_present: bool,
     pub running: bool,
     pub active_state: String,
@@ -234,31 +416,47 @@ pub struct AutoGlowStatus {
     pub extension: Option<ExtensionState>,
 }
 
-pub fn get_status() -> AutoGlowStatus {
-    let inst = get_install_dir();
-    let unit = systemd::get_status(SERVICE_NAME, Scope::System);
+/// The older copies with the services that run them; a service of a folder that is no copy (gone, or SUIT's own
+/// folder run a second time) is listed on its own.
+fn describe_old_installs() -> Vec<OldInstall> {
     let ud = unit_dir();
     let running: HashSet<PathBuf> = autoglow_processes().into_iter().map(|(_, d)| canon(&d)).collect();
-    let old = find_old_installs()
+    let units = find_old_units();
+    let units_of = |c: &PathBuf| units.iter().filter(|u| canon(&u.folder) == *c).map(|u| u.name.clone()).collect::<Vec<_>>();
+    let mut out: Vec<OldInstall> = find_old_installs()
         .into_iter()
         .map(|d| {
             let c = canon(&d);
+            let names = units_of(&c);
             OldInstall {
                 version: get_version(&d),
-                keep: has_local_work(&d),
-                active: running.contains(&c) || ud.as_ref().map(|u| canon(u) == c).unwrap_or(false),
+                keep: has_local_work(&d) || !units_using(&d, &units).is_empty(),
+                active: !names.is_empty() || running.contains(&c) || ud.as_ref().is_some_and(|u| canon(u) == c),
+                units: names,
                 path: d,
             }
         })
         .collect();
+    for u in &units {
+        let c = canon(&u.folder);
+        if !out.iter().any(|o| canon(&o.path) == c) {
+            out.push(OldInstall { path: u.folder.clone(), version: String::new(), keep: true, active: true, units: units_of(&c) });
+        }
+    }
+    out
+}
+
+pub fn get_status() -> AutoGlowStatus {
+    let inst = get_install_dir();
+    let unit = systemd::get_status(SERVICE_NAME, Scope::System);
+    let ud = unit_dir();
     AutoGlowStatus {
         installed: inst.is_some(),
         // AutoGlow 1 used the same service name
-        legacy: Path::new(UNIT_PATH).is_file() && !ud.as_ref().map(|u| is_autoglow2_dir(u) || is_release_dir(u)).unwrap_or(false),
-        old_installs: old,
+        legacy: Path::new(UNIT_PATH).is_file() && !ud.as_ref().is_some_and(|u| is_autoglow_dir(u)),
+        old_installs: describe_old_installs(),
         version: inst.as_ref().map(|d| get_version(d)).unwrap_or_default(),
         is_git: inst.as_ref().map(|d| d.join(".git").exists()).unwrap_or(false),
-        release: inst.as_ref().map(|d| is_release_dir(d)).unwrap_or(false),
         service_present: unit.active_state != "nofile" && Path::new(UNIT_PATH).is_file() && inst.is_some() && ud == inst,
         running: unit.active_state == "active",
         enabled: unit.unit_file_state == "enabled",
@@ -444,11 +642,14 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn copy_user_data(src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<()> {
+/// Copies the user's data from `src`. What `dst` already has is only replaced with `overwrite`, and files tracked in
+/// git never. Returns the names copied.
+fn copy_user_data(src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<Vec<&'static str>> {
     std::fs::create_dir_all(dst)?;
+    let mut done = vec![];
     for n in USER_DATA {
         let (s, d) = (src.join(n), dst.join(n));
-        if !s.exists() || (d.exists() && !overwrite) {
+        if !s.exists() || (d.exists() && (!overwrite || TRACKED_DATA.contains(&n))) {
             continue;
         }
         if s.is_dir() {
@@ -456,24 +657,14 @@ fn copy_user_data(src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<()
         } else {
             std::fs::copy(&s, &d)?;
         }
+        done.push(n);
     }
-    Ok(())
+    Ok(done)
 }
 
 /// Stop and remove the service, the browser extension policies and the SELinux labels of old copies.
 fn remove_system_parts(old: &[PathBuf]) -> bool {
-    let selinux: String = old
-        .iter()
-        .map(|d| format!("semanage fcontext -d {} 2>/dev/null || true;", shquote(&format!("{}/venv/bin(/.*)?", d.display()))))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let script = format!(
-        "systemctl disable --now {} 2>/dev/null || true; rm -f {} {}; if command -v semanage >/dev/null 2>&1; then {} fi; systemctl daemon-reload",
-        SERVICE_NAME,
-        UNIT_PATH,
-        POLICY_FILES.join(" "),
-        if selinux.is_empty() { "true;".to_string() } else { selinux }
-    );
+    let script = format!("systemctl disable --now {} 2>/dev/null || true; rm -f {}; {}", SERVICE_NAME, UNIT_PATH, forget_folders_script(old));
     let r = run(&["sudo", "-n", "bash", "-c", &script], Some(60));
     if r.code != 0 {
         log::warn!("Removing the old AutoGlow service failed: {}", r.stderr.trim());
@@ -481,116 +672,327 @@ fn remove_system_parts(old: &[PathBuf]) -> bool {
     r.code == 0
 }
 
-/// Hand-started copies would keep port 8080 busy for the new service.
-fn stop_processes(old: &[PathBuf]) {
-    let targets: HashSet<PathBuf> = old.iter().map(|d| canon(d)).collect();
-    let mut pids: Vec<i32> = autoglow_processes()
-        .into_iter()
-        .filter(|(_, f)| targets.contains(&canon(f)))
-        .map(|(p, _)| p)
-        .filter(|p| unsafe { libc::kill(*p, libc::SIGTERM) } == 0)
+/// Shell commands dropping the browser extension policies and SELinux labels of old copies, then reloading systemd
+fn forget_folders_script(old: &[PathBuf]) -> String {
+    let selinux: String = old
+        .iter()
+        .map(|d| format!("semanage fcontext -d {} 2>/dev/null || true;", shquote(&format!("{}/venv/bin(/.*)?", d.display()))))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "rm -f {}; if command -v semanage >/dev/null 2>&1; then {} fi; systemctl daemon-reload",
+        if old.is_empty() { String::new() } else { POLICY_FILES.join(" ") },
+        if selinux.is_empty() { "true;".to_string() } else { selinux }
+    )
+}
+
+/// Stops, disables and deletes the services, so the old copies no longer start at boot.
+fn remove_units(units: &[OldUnit], old: &[PathBuf]) -> bool {
+    let sys: String = units
+        .iter()
+        .filter(|u| !u.user)
+        .map(|u| format!("systemctl disable --now {} 2>/dev/null || true; rm -f -- {}; ", shquote(&u.name), shquote(&u.file.to_string_lossy())))
         .collect();
+    let mut ok = true;
+    if !sys.is_empty() || !old.is_empty() {
+        let r = run(&["sudo", "-n", "bash", "-c", &format!("{}{}", sys, forget_folders_script(old))], Some(120));
+        if r.code != 0 {
+            log::warn!("Removing the old AutoGlow services failed: {}", r.stderr.trim());
+            ok = false;
+        }
+    }
+    let user: Vec<&OldUnit> = units.iter().filter(|u| u.user).collect();
+    for u in &user {
+        let r = run(&["systemctl", "--user", "disable", "--now", &u.name], Some(60));
+        if !r.ok() {
+            log::warn!("systemctl --user disable --now {} failed: {}", u.name, r.stderr.trim());
+        }
+        if let Err(e) = std::fs::remove_file(&u.file) {
+            log::warn!("Could not delete {}: {}", u.file.display(), e);
+            ok = false;
+        }
+    }
+    if !user.is_empty() {
+        run(&["systemctl", "--user", "daemon-reload"], Some(30));
+    }
+    ok
+}
+
+/// SIGTERM, then SIGKILL for what is still running after 5 s; another user's process through sudo.
+fn kill_all(pids: Vec<i32>) {
+    let signal = |p: i32, sig: i32, name: &str| unsafe { libc::kill(p, sig) } == 0 || run(&["sudo", "-n", "kill", name, "--", &p.to_string()], Some(5)).ok();
+    let mut pids: Vec<i32> = pids.into_iter().filter(|p| signal(*p, libc::SIGTERM, "-TERM")).collect();
     let end = Instant::now() + Duration::from_secs(5);
     while !pids.is_empty() && Instant::now() < end {
         pids.retain(|p| Path::new(&format!("/proc/{}", p)).exists());
         std::thread::sleep(Duration::from_millis(200));
     }
     for p in pids {
-        unsafe { libc::kill(p, libc::SIGKILL) };
+        signal(p, libc::SIGKILL, "-KILL");
     }
 }
 
-fn remove_folder(p: &Path) {
-    // Guard against ever deleting anything but an AutoGlow 2 folder
-    let c = canon(p);
-    if !is_autoglow2_dir(p) || c == canon(&home()) || c == Path::new("/") || c.components().count() < 3 {
-        log::warn!("Refusing to delete {}", p.display());
-        return;
+/// ~/x for a folder in the home folder
+fn tilde(p: &Path) -> String {
+    match p.strip_prefix(home()) {
+        Ok(r) => format!("~/{}", r.display()),
+        Err(_) => p.display().to_string(),
     }
-    if let Err(e) = std::fs::remove_dir_all(p) {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            // Files created by an older setup run as root
-            run(&["sudo", "-n", "rm", "-rf", "--", &p.to_string_lossy()], Some(60));
-        } else {
-            log::error!("Failed deleting {}: {}", p.display(), e);
+}
+
+/// Moves an old copy to ~/.autoglow-old/<folder>-<date>, so it can no longer run but is still there for a while.
+fn move_aside(p: &Path, date: &str) -> Result<PathBuf, String> {
+    // Guard against ever moving anything but an AutoGlow folder
+    let c = canon(p);
+    if !is_autoglow_dir(p) || c == canon(&home()) || c.components().count() < 3 {
+        return Err(format!("{} is not an AutoGlow folder", p.display()));
+    }
+    let root = old_copies_root();
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let base = format!("{}-{}", c.file_name().unwrap_or_default().to_string_lossy(), date);
+    let mut dst = root.join(&base);
+    let mut i = 2;
+    while dst.exists() {
+        dst = root.join(format!("{}-{}", base, i));
+        i += 1;
+    }
+    if let Err(e) = std::fs::rename(p, &dst) {
+        // Another disk (/opt), or a folder only root may change
+        let r = run(&["sudo", "-n", "mv", "-T", "--", &p.to_string_lossy(), &dst.to_string_lossy()], Some(600));
+        if !r.ok() {
+            return Err(format!("{}: {}", e, r.stderr.trim()));
         }
     }
-    if p.exists() {
-        log::warn!("Could not fully delete {}", p.display());
-    } else {
-        log::info!("Removed older AutoGlow 2 copy {}", p.display());
-    }
+    Ok(dst)
 }
 
-/// Back up and carry over the user data of the older copies, then remove them completely.
-fn replace_old_installs(old: &[PathBuf], target: &Path, has_own_data: bool) -> (bool, String) {
+/// Is a folder in ~/.autoglow-old (named <folder>-<date>, maybe with -2 and so on) older than OLD_KEEP_DAYS?
+pub fn old_copy_expired(name: &str, today: chrono::NaiveDate) -> bool {
+    let Some(c) = regex::Regex::new(r"-(\d{4}-\d{2}-\d{2})(?:-\d+)?$").unwrap().captures(name) else { return false };
+    chrono::NaiveDate::parse_from_str(&c[1], "%Y-%m-%d").is_ok_and(|d| (today - d).num_days() > OLD_KEEP_DAYS)
+}
+
+/// Deletes the copies in ~/.autoglow-old that were moved there more than 30 days ago.
+fn prune_old_copies(today: chrono::NaiveDate) -> Vec<String> {
+    let mut out = vec![];
+    let Ok(rd) = std::fs::read_dir(old_copies_root()) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if !e.file_type().is_ok_and(|t| t.is_dir()) || !old_copy_expired(&name, today) {
+            continue;
+        }
+        if std::fs::remove_dir_all(&p).is_err() {
+            // Files an older setup created as root
+            run(&["sudo", "-n", "rm", "-rf", "--", &p.to_string_lossy()], Some(120));
+        }
+        if p.exists() {
+            log::warn!("Could not delete the old AutoGlow copy {}", p.display());
+        } else {
+            log::info!("Deleted the old AutoGlow copy {}", p.display());
+            out.push(trf("Deleted {path}, it was moved there more than {days} days ago.", &[("path", &tilde(&p)), ("days", &OLD_KEEP_DAYS)]));
+        }
+    }
+    out
+}
+
+/// Makes `target` (~/Autoglow-2, or its new clone) the only AutoGlow on this computer, before its service starts:
+/// services that run another copy are stopped, disabled and deleted, a copy still on port 8080 is stopped, the
+/// user's data `target` lacks is copied from the old copies, and those are moved to ~/.autoglow-old.
+/// Returns what was done, one line each; nothing when there was nothing to do.
+fn remove_other_copies(target: &Path, has_own_data: bool) -> Result<Vec<String>, String> {
+    let today = chrono::Local::now().date_naive();
+    let mut report = prune_old_copies(today);
+    let units = find_old_units();
+    let own_dir = canon(&default_dir());
+    let running: HashSet<PathBuf> = autoglow_processes().into_iter().map(|(_, d)| canon(&d)).collect();
+    // A folder that stays (it has work in it, or another service uses it) only matters while something runs it
+    let old: Vec<PathBuf> = find_old_installs()
+        .into_iter()
+        .filter(|d| {
+            let c = canon(d);
+            units.iter().any(|u| canon(&u.folder) == c) || running.contains(&c) || (!has_local_work(d) && units_using(d, &units).is_empty())
+        })
+        .collect();
+    // An AutoGlow on port 8080 that is not ~/Autoglow-2/autoglow is stopped; any other program there is not ours to stop
+    let mut on_port = vec![];
+    for (pid, exe) in port_listeners().into_iter().filter(|(_, e)| canon(e) != own_program()) {
+        match listener_folder(pid, &exe) {
+            Some(d) if canon(&d) == own_dir => {}
+            Some(d) => on_port.push((pid, d)),
+            None => {
+                let program = if exe.as_os_str().is_empty() { tr("another program") } else { exe.display().to_string() };
+                return Err(trf("Port 8080 is used by {program}, not by AutoGlow. Stop it, then try again.", &[("program", &program)]));
+            }
+        }
+    }
+    if units.is_empty() && old.is_empty() && on_port.is_empty() {
+        return Ok(report);
+    }
+    log::info!("Older AutoGlow copies: folders {:?}, services {:?}, on port {}: {:?}", old, units, PORT, on_port);
+
     // The copy the service ran is the one in use; otherwise the most recently saved settings win.
     let ud = unit_dir().map(|u| canon(&u));
+    let mut by_age = old.clone();
+    by_age.sort_by_key(|d| std::cmp::Reverse(std::fs::metadata(d.join("config.json")).and_then(|m| m.modified()).ok()));
     let mut primary = old.iter().find(|d| Some(canon(d)) == ud).cloned();
     if primary.is_none() && !(has_own_data && target.join("config.json").exists()) {
-        primary = old
-            .iter()
-            .filter(|d| d.join("config.json").is_file())
-            .max_by_key(|d| std::fs::metadata(d.join("config.json")).and_then(|m| m.modified()).ok())
-            .cloned();
+        primary = by_age.iter().find(|d| d.join("config.json").is_file()).cloned();
     }
-    let backup = backup_root().join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
-    let mut sources: Vec<PathBuf> = old.to_vec();
-    if has_own_data && primary.is_some() {
-        sources.push(target.to_path_buf());
-    }
-    for (i, d) in sources.iter().enumerate() {
-        let dst = backup.join(format!("{}-{}", i + 1, d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-        if let Err(e) = copy_user_data(d, &dst, true).and_then(|_| std::fs::write(dst.join("ORIGIN.txt"), format!("{}\n", d.display()))) {
-            log::error!("Failed backing up AutoGlow user data: {}", e);
-            return (false, trf("Could not back up the older AutoGlow profiles: {error}", &[("error", &e)]));
+    if !old.is_empty() {
+        let backup = backup_root().join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
+        let mut sources: Vec<PathBuf> = old.to_vec();
+        if has_own_data && primary.is_some() {
+            sources.push(target.to_path_buf());
         }
-    }
-    log::info!("Backed up AutoGlow user data to {}", backup.display());
-    let ok = remove_system_parts(old);
-    stop_processes(old);
-    if !ok {
-        return (false, "Failed removing the AutoGlow service.".into());
-    }
-    let r = (|| -> std::io::Result<()> {
-        if let Some(p) = &primary {
-            copy_user_data(p, target, true)?;
+        for (i, d) in sources.iter().enumerate() {
+            let dst = backup.join(format!("{}-{}", i + 1, d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+            if let Err(e) = copy_user_data(d, &dst, true).and_then(|_| std::fs::write(dst.join("ORIGIN.txt"), format!("{}\n", d.display()))) {
+                log::error!("Failed backing up AutoGlow user data: {}", e);
+                return Err(trf("Could not back up the older AutoGlow profiles: {error}", &[("error", &e)]));
+            }
         }
-        // Profiles that exist only in the other copies: AutoGlow imports presets/*.json on start
-        for d in old {
-            if Some(d) != primary.as_ref() && d.join("presets").is_dir() {
+        log::info!("Backed up AutoGlow user data to {}", backup.display());
+    }
+
+    // 1. Services, so nothing starts an old copy again
+    if !remove_units(&units, &old) {
+        return Err(tr("Failed removing the AutoGlow service."));
+    }
+    for u in &units {
+        let scope = if u.user { "user" } else { "system" };
+        log::info!("Removed {} service {} ({}), it ran {}", scope, u.name, u.file.display(), u.folder.display());
+        report.push(trf("Stopped and removed the service {unit} ({path}).", &[("unit", &u.name), ("path", &tilde(&u.folder))]));
+    }
+    // 2. Copies started by hand, or still on port 8080
+    let targets: HashSet<PathBuf> = old.iter().map(|d| canon(d)).collect();
+    let mut pids: Vec<i32> = autoglow_processes().into_iter().filter(|(_, f)| targets.contains(&canon(f))).map(|(p, _)| p).collect();
+    pids.extend(on_port.iter().map(|(p, _)| *p));
+    pids.sort();
+    pids.dedup();
+    kill_all(pids);
+    for (pid, d) in &on_port {
+        log::info!("Stopped AutoGlow {} on port {} (pid {})", d.display(), PORT, pid);
+        report.push(trf("Stopped the AutoGlow from {path} that used port 8080.", &[("path", &tilde(d))]));
+    }
+    // 3. The user's data
+    let r = (|| -> std::io::Result<Vec<String>> {
+        let mut lines = vec![];
+        let mut order: Vec<&PathBuf> = primary.iter().collect();
+        order.extend(by_age.iter().filter(|d| Some(*d) != primary.as_ref()));
+        for d in order {
+            let mut got = copy_user_data(d, target, Some(d) == primary.as_ref())?;
+            // Profiles that exist only in the other copies: AutoGlow imports presets/*.json on start
+            if d.join("presets").is_dir() && !got.contains(&"presets") {
                 std::fs::create_dir_all(target.join("presets"))?;
                 for f in std::fs::read_dir(d.join("presets"))?.flatten() {
                     let n = f.file_name();
                     if n.to_string_lossy().ends_with(".json") && !target.join("presets").join(&n).exists() {
                         std::fs::copy(f.path(), target.join("presets").join(&n))?;
+                        if !got.contains(&"presets") {
+                            got.push("presets");
+                        }
                     }
                 }
             }
+            if !got.is_empty() {
+                log::info!("Carried over {:?} from {}", got, d.display());
+                lines.push(trf("Carried over {files} from {path}.", &[("files", &got.join(", ")), ("path", &tilde(d))]));
+            }
         }
-        Ok(())
+        Ok(lines)
     })();
-    if let Err(e) = r {
-        log::error!("Failed carrying over AutoGlow user data: {}", e);
-        return (false, trf("Could not carry over the older AutoGlow profiles: {error}", &[("error", &e)]));
+    match r {
+        Ok(lines) => report.extend(lines),
+        Err(e) => {
+            log::error!("Failed carrying over AutoGlow user data: {}", e);
+            return Err(trf("Could not carry over the older AutoGlow profiles: {error}", &[("error", &e)]));
+        }
     }
-    for d in old {
+    // 4. The folders, out of the way instead of deleted
+    let date = today.format("%Y-%m-%d").to_string();
+    for d in &old {
         if has_local_work(d) {
             log::warn!("Keeping {}: it has git changes not on its remote", d.display());
+            report.push(trf("Kept {path} where it is: it has changes that are not on GitHub. Nothing starts it any more.", &[("path", &tilde(d))]));
             continue;
         }
-        remove_folder(d);
+        let users = units_using(d, &units);
+        if !users.is_empty() {
+            log::warn!("Keeping {}: {:?} still use it", d.display(), users);
+            report.push(trf(
+                "Kept {path} where it is: {units} still uses it. Nothing starts this AutoGlow any more.",
+                &[("path", &tilde(d)), ("units", &users.join(", "))],
+            ));
+            continue;
+        }
+        match move_aside(d, &date) {
+            Ok(dst) => {
+                log::info!("Moved the older AutoGlow copy {} to {}", d.display(), dst.display());
+                report.push(trf("Moved {path} to {dest}.", &[("path", &tilde(d)), ("dest", &tilde(&dst))]));
+            }
+            Err(e) => {
+                log::error!("Could not move {}: {}", d.display(), e);
+                report.push(trf("Could not move {path}: {error}", &[("path", &tilde(d)), ("error", &e)]));
+            }
+        }
     }
-    (true, String::new())
+    Ok(report)
 }
 
-/// Install (or repair) AutoGlow 2 in the default folder; older copies are removed with their data carried over.
+/// After the service started: port 8080 must belong to ~/Autoglow-2/autoglow and serve the current menu.
+fn verify_running() -> Result<(), String> {
+    let own = own_program();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let listeners = port_listeners();
+        let page = super::http::get(&format!("{}/", WEB_URL), 3.0).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+        let err = match listeners.iter().find(|(_, e)| canon(e) != own) {
+            Some((_, e)) => Some(trf("Port 8080 belongs to {program}, not to {path}.", &[("program", &e.display()), ("path", &tilde(&own))])),
+            None if listeners.is_empty() || page.is_empty() => Some(tr("AutoGlow does not answer on port 8080.")),
+            None if !(page.contains("data-view=\"dashboard\"") && page.contains("data-view=\"overlay\"")) => {
+                Some(tr("AutoGlow on port 8080 shows no Dashboard and Overlay, it is an outdated version."))
+            }
+            None => None,
+        };
+        match err {
+            None => return Ok(()),
+            Some(e) if Instant::now() >= end => {
+                log::warn!("AutoGlow check failed: {} (listeners {:?})", e, listeners);
+                return Err(e);
+            }
+            Some(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// The result message, with what was done to older copies below it
+fn with_report(msg: &str, report: &[String]) -> String {
+    if report.is_empty() {
+        return msg.to_string();
+    }
+    let lines: Vec<String> = report.iter().map(|l| format!("• {}", l)).collect();
+    format!("{}\n\n{}\n{}", tr(msg), tr("Older AutoGlow copies:"), lines.join("\n"))
+}
+
+/// The setup's result, checked: only ~/Autoglow-2 may answer on port 8080.
+fn finish(setup: (bool, String), report: &[String]) -> (bool, String) {
+    let (ok, msg) = setup;
+    if !ok {
+        return (false, with_report(&msg, report));
+    }
+    match verify_running() {
+        Ok(()) => (true, with_report(&msg, report)),
+        Err(e) => (false, with_report(&e, report)),
+    }
+}
+
+/// Install (or repair) AutoGlow 2 in ~/Autoglow-2; every other copy is taken out, its data carried over.
 pub fn install() -> (bool, String) {
     let inst = get_install_dir();
-    let old = find_old_installs();
     let dd = default_dir();
     if inst.is_none() && dd.exists() && std::fs::read_dir(&dd).map(|mut r| r.next().is_some()).unwrap_or(false) {
-        if !old.iter().any(|o| canon(o) == canon(&dd)) {
+        if !find_old_installs().iter().any(|o| canon(o) == canon(&dd)) {
             return (false, trf("{path} already exists and is not an AutoGlow 2 folder.", &[("path", &dd.display())]));
         }
         if has_local_work(&dd) {
@@ -607,60 +1009,16 @@ pub fn install() -> (bool, String) {
             staging_dir()
         }
     };
-    // Folders with local work are kept by replace_old_installs
-    let removes = old.iter().any(|d| !has_local_work(d));
-    if !old.is_empty() {
-        let (ok, msg) = replace_old_installs(&old, &target, inst.is_some());
-        if !ok {
-            return (ok, msg);
-        }
-    }
-    if inst.as_ref().is_some_and(|d| is_release_dir(d)) {
-        let (ok, mut msg) = run_installer(&target);
-        if ok && removes {
-            msg = tr("AutoGlow 2 is installed. The older version was removed, your profiles were kept.");
-        }
-        return (ok, msg);
-    }
+    let report = match remove_other_copies(&target, inst.is_some()) {
+        Ok(r) => r,
+        Err(e) => return (false, e),
+    };
     if target == staging_dir() {
         if let Err(e) = std::fs::rename(staging_dir(), &dd) {
-            return (false, trf("AutoGlow setup failed: {error}", &[("error", &e)]));
+            return (false, with_report(&trf("AutoGlow setup failed: {error}", &[("error", &e)]), &report));
         }
     }
-    let (ok, mut msg) = run_setup(&dd);
-    if ok && removes {
-        msg = tr("AutoGlow 2 is installed. The older version was removed, your profiles were kept.");
-    }
-    (ok, msg)
-}
-
-/// The one-line installer of the latest release, run for the folder: downloads that release into it and
-/// restarts the service. Settings, flows and profiles are kept. The folder's own install.sh is not used: one from
-/// an older release can point at a download that no longer exists.
-fn run_installer(dir: &Path) -> (bool, String) {
-    let Some(script) = super::http::get(INSTALLER_URL, 30.0) else {
-        return (false, tr("Could not download the AutoGlow installer. Check the internet connection."));
-    };
-    let installer = std::env::temp_dir().join(format!("suit-autoglow-install-{}.sh", std::process::id()));
-    if let Err(e) = std::fs::write(&installer, script) {
-        return (false, trf("AutoGlow setup failed: {error}", &[("error", &e)]));
-    }
-    let r = run_in(
-        dir,
-        &["sudo", "-n", "env", &format!("AUTOGLOW_DIR={}", dir.display()), "bash", &installer.to_string_lossy()],
-        Some(SETUP_TIMEOUT),
-    );
-    let _ = std::fs::remove_file(&installer);
-    if r.timed_out {
-        return (false, "AutoGlow setup timed out.".into());
-    }
-    if r.code != 0 {
-        let out = format!("{}\n{}", r.stdout, r.stderr);
-        let tail = out.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("unknown error").to_string();
-        log::warn!("AutoGlow install.sh failed: {}", out.trim());
-        return (false, trf("AutoGlow setup failed: {error}", &[("error", &tail)]));
-    }
-    (true, "AutoGlow 2 is installed and running.".into())
+    finish(run_setup(&dd), &report)
 }
 
 /// Puts the latest release's ready-built program into the git folder, so the update does not compile.
@@ -715,27 +1073,8 @@ fn version_key(v: &str) -> Vec<u64> {
     v.trim().trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
-/// A one-line install: is there a newer GitHub release?
-fn check_release_update(dir: &Path) -> super::update::UpdateInfo {
-    let current = get_version(dir);
-    let Some(tag) = super::http::get_json(RELEASES_API, 15.0).and_then(|j| j["tag_name"].as_str().map(String::from)) else {
-        return super::update::UpdateInfo { error: Some("Could not reach GitHub to check for updates.".into()), ..Default::default() };
-    };
-    let latest = tag.trim_start_matches('v').to_string();
-    let has = !current.is_empty() && version_key(&latest) > version_key(&current);
-    super::update::UpdateInfo {
-        has_update: has,
-        commits_behind: has as u32,
-        latest_message: if has { format!("v{}", latest) } else { String::new() },
-        error: None,
-    }
-}
-
 pub fn check_update() -> super::update::UpdateInfo {
-    if let Some(d) = get_install_dir().filter(|d| is_release_dir(d)) {
-        return check_release_update(&d);
-    }
-    match get_install_dir().filter(|d| d.join(".git").exists()) {
+    match get_install_dir() {
         Some(d) => super::update::check_update(Some(&d)),
         None => super::update::UpdateInfo {
             error: Some("AutoGlow was not installed with git, so it cannot update here.".into()),
@@ -745,15 +1084,7 @@ pub fn check_update() -> super::update::UpdateInfo {
 }
 
 pub fn update() -> (bool, String) {
-    if let Some(d) = get_install_dir().filter(|d| is_release_dir(d)) {
-        let (ok, msg) = run_installer(&d);
-        if !ok {
-            return (ok, msg);
-        }
-        let v = get_version(&d);
-        return (true, if v.is_empty() { tr("AutoGlow 2 updated to the latest version.") } else { trf("AutoGlow 2 updated to {version}.", &[("version", &v)]) });
-    }
-    let Some(dir) = get_install_dir().filter(|d| d.join(".git").exists()) else {
+    let Some(dir) = get_install_dir() else {
         return (false, "AutoGlow was not installed with git, so it cannot update here.".into());
     };
     // Coming from 2.1: keep the user's flows, then drop the local edits that block the pull
@@ -777,16 +1108,18 @@ pub fn update() -> (bool, String) {
         return (false, "Update download failed. Local changes in the AutoGlow folder may block it.".into());
     }
     // Prefer the latest release's ready-built program; compiling (setup.sh) takes many minutes
-    let (ok, msg) = if fetch_latest_binary(&dir) { run_installer_from_source(&dir) } else { run_setup(&dir) };
+    let prebuilt = fetch_latest_binary(&dir);
+    let report = match remove_other_copies(&dir, true) {
+        Ok(r) => r,
+        Err(e) => return (false, e),
+    };
+    let (ok, msg) = finish(if prebuilt { run_installer_from_source(&dir) } else { run_setup(&dir) }, &report);
     if !ok {
         return (ok, msg);
     }
     let v = get_version(&dir);
-    if v.is_empty() {
-        (true, tr("AutoGlow 2 updated to the latest version."))
-    } else {
-        (true, trf("AutoGlow 2 updated to {version}.", &[("version", &v)]))
-    }
+    let done = if v.is_empty() { tr("AutoGlow 2 updated to the latest version.") } else { trf("AutoGlow 2 updated to {version}.", &[("version", &v)]) };
+    (true, with_report(&done, &report))
 }
 
 pub fn start() -> bool {
@@ -812,9 +1145,9 @@ pub fn set_enabled(enabled: bool) -> bool {
     r.code == 0
 }
 
-/// SUIT's clone in ~/Autoglow-2, or the one-line installer's ~/autoglow: folders that only hold AutoGlow
+/// SUIT's clone in ~/Autoglow-2: a folder that only holds AutoGlow
 pub fn is_own_folder(d: &Path) -> bool {
-    d == default_dir() || (d == release_default_dir() && is_release_dir(d))
+    d == default_dir()
 }
 
 pub fn uninstall(remove_files: bool) -> (bool, String) {
@@ -822,8 +1155,7 @@ pub fn uninstall(remove_files: bool) -> (bool, String) {
     if !remove_system_parts(&inst.iter().cloned().collect::<Vec<_>>()) {
         return (false, "Failed removing the AutoGlow service.".into());
     }
-    // Only a folder SUIT cloned itself, or the one-line installer's ~/autoglow, is deleted, never a copy the user
-    // set up elsewhere
+    // Only the folder SUIT cloned itself is deleted, never a copy the user set up elsewhere
     if let Some(d) = inst.filter(|d| remove_files && is_own_folder(d)) {
         if let Err(e) = std::fs::remove_dir_all(&d) {
             return (false, trf("Uninstall failed: {error}", &[("error", &e)]));
