@@ -2,6 +2,7 @@
   <img src="assets/icons/suit-icon.png" alt="SUIT for Fedora Logo" width="120">
   <h1>SUIT for Fedora</h1>
   <p><strong>Setup Utilities by IteraThor for Autodarts on Fedora Linux</strong></p>
+  <p>📋 <a href="docs/updates/README.md"><strong>Update Log</strong></a>: what's new, with screenshots and how-tos</p>
 </div>
 
 ---
