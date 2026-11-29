@@ -458,13 +458,10 @@ button.ks-mon:hover { background-color: alpha(white, 0.04); }
 .ks-tag { border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700; background-color: alpha(white, 0.08); color: alpha(white, 0.7); }
 .ks-tag.kiosk { background-color: alpha(@accent_bg_color, 0.2); color: @accent_color; }
 .ks-sheet { border-radius: 18px; background-color: alpha(@window_fg_color, 0.05); border: 1px solid alpha(white, 0.06); padding: 12px 16px; }
-button.ks-chip { border-radius: 12px; padding: 5px 12px 5px 5px; background-color: alpha(white, 0.05); font-weight: 600; }
-button.ks-chip.plain { padding: 5px 12px; }
-button.ks-chip.on { background-color: alpha(@accent_bg_color, 0.2); box-shadow: inset 0 0 0 2px @accent_bg_color; }
-/* × badge on the corner of a page chip used before: forgets it */
-button.ks-chip-x { min-width: 20px; min-height: 20px; padding: 0; border-radius: 999px; background-color: #5a5a60; color: white; box-shadow: 0 1px 4px alpha(black, 0.4); }
-button.ks-chip-x image { -gtk-icon-size: 12px; }
-button.ks-chip-x:hover { background-color: @destructive_bg_color; }
+/* Adjust pages: a screen's page as one picture button, its choices in a menu */
+menubutton.ks-picker > button { padding: 4px 10px 4px 4px; border-radius: 12px; }
+popover.ks-pick-pop > contents { padding: 6px; min-width: 260px; }
+button.ks-pick-row { padding: 4px 8px 4px 4px; border-radius: 10px; }
 button.ks-tile { border-radius: 20px; padding: 12px; background-color: alpha(@window_fg_color, 0.06); border: 1px solid alpha(white, 0.05); min-height: 150px; }
 button.ks-tile .ks-sub { color: alpha(@window_fg_color, 0.55); }
 button.ks-tile.on { background-color: #f6f5f4; color: #1e1e1e; }
