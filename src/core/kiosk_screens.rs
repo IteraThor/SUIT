@@ -9,7 +9,7 @@
 //! extension in it keeps a port to `suit kiosk-host` open, which opens the page this file asks for.
 use super::display::{self, MutterState, PhysMonitor};
 use super::i18n::tr;
-use super::util::{home, read_json, self_exe, write_atomic, write_file};
+use super::util::{home, project_dir, read_json, self_exe, write_atomic, write_file};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,7 +45,8 @@ fn kiosk_app_file() -> PathBuf {
 /// A hidden app for the kiosk pages: GNOME shows them as "SUIT Kiosk", apart from Chromium, and SUIT's
 /// dock leaves hidden apps out.
 fn write_kiosk_app() {
-    let text = format!("[Desktop Entry]\nType=Application\nName=SUIT Kiosk\nIcon=video-display\nExec=true\nNoDisplay=true\nStartupWMClass={}\n", KIOSK_APP_CLASS);
+    let icon = project_dir().join("assets/icons/suit-kiosk.svg");
+    let text = format!("[Desktop Entry]\nType=Application\nName=SUIT Kiosk\nIcon={}\nExec=true\nNoDisplay=true\nStartupWMClass={}\n", icon.display(), KIOSK_APP_CLASS);
     let path = kiosk_app_file();
     if std::fs::read_to_string(&path).ok().as_deref() != Some(&text) {
         let _ = std::fs::create_dir_all(path.parent().unwrap());
