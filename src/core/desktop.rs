@@ -156,7 +156,9 @@ fn strip_block(content: &str) -> String {
 pub fn set_touch_scaling(enabled: bool, scale_factor: f64) -> (bool, String) {
     let r = (|| -> std::io::Result<String> {
         if enabled {
-            set_osk(true);
+            // SUIT's own keyboard replaces GNOME's
+            set_osk(false);
+            let (_, kb_msg) = set_suit_keyboard(true);
             set_button_layout("appmenu:minimize,maximize,close");
             gsettings_set("org.gnome.desktop.interface", "text-scaling-factor", &scale_factor.to_string());
             enable_extension(EXTENSION_UUID, &extension_source_dir(), &user_extension_dir());
@@ -174,9 +176,10 @@ pub fn set_touch_scaling(enabled: bool, scale_factor: f64) -> (bool, String) {
                 super::util::write_file(&p, &new)?;
             }
             log::info!("Touchscreen tweaks enabled successfully");
-            Ok("Touchscreen tweaks, window controls, and on-screen keyboard applied.".into())
+            Ok(format!("Touchscreen tweaks and window controls applied. {}", kb_msg))
         } else {
             set_osk(false);
+            set_suit_keyboard(false);
             set_button_layout("appmenu:close");
             gsettings_set("org.gnome.desktop.interface", "text-scaling-factor", "1.0");
             disable_extension(EXTENSION_UUID);
