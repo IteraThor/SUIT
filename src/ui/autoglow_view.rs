@@ -82,6 +82,8 @@ pub struct AutoGlowView {
     old_btn: gtk::Button,
     /// Re-checks the browser extension while the page is open
     ext_timer: RefCell<Option<glib::SourceId>>,
+    /// A second AutoGlow Bridge is removed on its own once per page visit; the notice's button stays for a retry
+    bridge_fix_tried: Cell<bool>,
 }
 
 const I_UPDATE: usize = 0;
@@ -213,6 +215,7 @@ impl AutoGlowView {
             old_notice,
             old_btn,
             ext_timer: RefCell::new(None),
+            bridge_fix_tried: Cell::new(false),
         });
         *me_cell.borrow_mut() = Some(me.clone());
         let m = me.clone();
@@ -250,6 +253,7 @@ impl AutoGlowView {
         });
         let m = me.clone();
         me.nav.connect_map(move |_| {
+            m.bridge_fix_tried.set(false);
             m.do_refresh(true);
             let m2 = m.clone();
             let id = super::helpers::every(10_000, move || {
@@ -326,7 +330,7 @@ impl AutoGlowView {
         self.main_btn.set_tooltip_text(if main == Main::Open { Some(trf("Open the web interface ({url})", &[("url", &WEB_URL)])) } else { None }.as_deref());
     }
 
-    fn apply_status(&self) {
+    fn apply_status(self: &Rc<Self>) {
         let s = self.status.borrow().clone();
         let old = self.old_installs();
         let has_service = s.installed && s.service_present;
@@ -414,6 +418,9 @@ impl AutoGlowView {
             _ => {}
         }
         self.ext_notice.root.set_visible(matches!(ext, Some(ExtensionState::Outdated { .. } | ExtensionState::Missing)));
+        if matches!(ext, Some(ExtensionState::Outdated { old_copy: true, .. })) && !self.busy.get() && !self.bridge_fix_tried.replace(true) {
+            self.remove_other_bridges();
+        }
 
         self.old_notice.root.set_visible(s.installed && !old.is_empty());
         if s.installed && !old.is_empty() {
@@ -490,6 +497,22 @@ impl AutoGlowView {
         } else {
             self.run_task(Box::new(autoglow::install), "Repairing...", None);
         }
+    }
+
+    /// Has the browsers uninstall every AutoGlow Bridge but the running AutoGlow's (an older install's, or one added
+    /// with "Load unpacked"), without asking: two Bridges in one browser both act on the board.
+    fn remove_other_bridges(self: &Rc<Self>) {
+        let m = self.clone();
+        run_async(
+            || autoglow::remove_other_bridges(&[]),
+            move |ok| {
+                if ok {
+                    m.win.show_toast(&tr("Removing an older AutoGlow Bridge from the browser."));
+                    let m = m.clone();
+                    super::helpers::once(15_000, move || m.check_extension());
+                }
+            },
+        );
     }
 
     fn on_extension(self: &Rc<Self>) {

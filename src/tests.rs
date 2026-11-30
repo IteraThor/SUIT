@@ -813,3 +813,36 @@ fn autoglow_folder_still_used_by_a_service() {
     assert!(!unit_mentions("ExecStart=%h/autoglow-dev2/autoglow\n", &dev, home));
     assert!(!unit_mentions("ExecStart=/usr/bin/chromium --user-data-dir=%h/.autoglow-browser\n", &dev, home));
 }
+
+#[test]
+fn autoglow_bridges_in_browser_prefs() {
+    use crate::core::autoglow::{bridges_in_prefs, remove_policy};
+    let tmp = std::env::temp_dir().join(format!("suit-bridge-test-{}", std::process::id()));
+    let unpacked = tmp.join("Autoglow-2/chrome_extension");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    std::fs::write(unpacked.join("manifest.json"), r#"{"name": "AutoGlow Bridge for Autodarts", "version": "1.16.0"}"#).unwrap();
+    let packed = tmp.join("profile/Extensions/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/1.15.0_0");
+    std::fs::create_dir_all(&packed).unwrap();
+    std::fs::write(packed.join("manifest.json"), r#"{"name": "AutoGlow Bridge for Autodarts", "version": "1.15.0"}"#).unwrap();
+    let prefs = serde_json::json!({"extensions": {"settings": {
+        // policy install that keeps its manifest in the preferences
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"location": 7, "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.16.0_0", "manifest": {"name": "AutoGlow Bridge for Autodarts", "version": "1.16.0"}},
+        // older install without the manifest: read below <profile>/Extensions
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"location": 7, "path": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/1.15.0_0"},
+        // "Load unpacked": an absolute path
+        "cccccccccccccccccccccccccccccccc": {"location": 4, "path": unpacked.to_string_lossy()},
+        "dddddddddddddddddddddddddddddddd": {"location": 4, "path": "/nonexistent"},
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": {"location": 1, "manifest": {"name": "Other", "version": "1"}},
+        "not-an-id": {"manifest": {"name": "AutoGlow Bridge", "version": "9"}}
+    }}});
+    let mut found = bridges_in_prefs(&prefs, &tmp.join("profile"));
+    found.sort();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ids: Vec<&str> = found.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(ids, ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"]);
+    assert_eq!(found[1].1, "1.15.0");
+    assert!(bridges_in_prefs(&serde_json::json!({}), &tmp).is_empty());
+
+    let p: serde_json::Value = serde_json::from_str(&remove_policy(&["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()])).unwrap();
+    assert_eq!(p["ExtensionSettings"]["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]["installation_mode"], "removed");
+}

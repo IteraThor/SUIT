@@ -1350,6 +1350,7 @@
  "Start AutoGlow first: the browser gets the extension from it.": "Starte zuerst AutoGlow: Der Browser bekommt die Erweiterung von dort.",
  "Could not set up the AutoGlow Bridge extension (administrator rights needed).": "Die Erweiterung AutoGlow Bridge konnte nicht eingerichtet werden (Administratorrechte nötig).",
  "AutoGlow Bridge is set up. An open browser adds it within a few seconds, otherwise the next time it starts.": "AutoGlow Bridge ist eingerichtet. Ein offener Browser fügt sie in wenigen Sekunden hinzu, sonst beim nächsten Start.",
+ "Removing an older AutoGlow Bridge from the browser.": "Eine ältere AutoGlow Bridge wird aus dem Browser entfernt.",
  "Could not reach GitHub to check for updates.": "GitHub ist nicht erreichbar, daher konnte nicht nach Updates gesucht werden.",
  "Could not download the AutoGlow installer. Check the internet connection.": "Das AutoGlow-Installationsprogramm konnte nicht heruntergeladen werden. Prüfe die Internetverbindung.",
  "AutoGlow Bridge {version} is installed in the browser, the latest version.": "AutoGlow Bridge {version} ist im Browser installiert, die neueste Version.",
