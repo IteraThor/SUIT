@@ -22,16 +22,18 @@ tech) and the model, PC layout, decoder and typing-aid unit tests pass. Not yet 
 | Number row | Off by default, like Gboard: the digits sit on the top letter row (small hint, long-press types it). A setting adds the row; password fields always get it |
 | Look | Gboard-like, always dark. Material style only, no Google branding or icons |
 | Orientation | Landscape and portrait (row height follows the monitor) |
-| Trigger | Touch only: opens on a tap into a text field, or with a swipe up from the bottom edge (also with no text field, like GNOME's keyboard); mouse use puts it away. Hidden with the hide key, it stays hidden until the next touch |
-| Placement | Docked at the bottom, lifting the focused window; a toolbar key morphs it into a fixed-width floating keyboard (one continuous animation) that can be dragged |
+| Trigger | Touch only: opens on a tap into a text field, or with a swipe up from the bottom edge (also with no text field, like GNOME's keyboard); mouse use puts it away. Hidden with the hide key, it stays hidden until the next touch. The lock key in the toolbar keeps it open (taps outside, mouse use and a field losing focus no longer close it) until the hide key; the lock stays on across hides until switched off, the screen locks or the next login |
+| Placement | Docked at the bottom, lifting the focused window; a toolbar key morphs it into a fixed-width floating keyboard (one continuous animation) that can be dragged. Key height and width are set for each of the two (docked keys get narrower and stay centered); technician mode keeps the standard size |
+| Settings panel | The gear key shows the common settings as compact tiles in the key area (`panel.js`): key height and width of the mode on screen (− / value / +, a tap on the value goes back to 100 %), keep open, the switches, key style, hold delay, languages, and SUIT's full page. Changes save to the same file as SUIT. Not on the lock screen |
+| Minimal mode | No row above the keys: the globe key becomes the settings key (the held space bar still switches languages) and the toolbar's keys (hide, float/dock, technician mode, snippets) are tiles at the top of the panel. Technician mode keeps its row |
 | Monitor | The monitor that was touched last; an open keyboard follows a tap on another monitor. A setting can fix it to one screen |
 | Behaviour | Key preview, long-press accents with slide-to-pick, space-bar drag moves the cursor, double-tap Shift = Caps Lock, hold Backspace repeats then deletes words, swipe left on Backspace selects words to delete |
 | Swipe typing | Gboard-style gliding over the letters of a word (English, German), see below |
 | Typing aids | Word suggestions, autocorrect and a capital at the start of a sentence while tapping, each with its own switch, see below |
-| Technician mode | A toolbar key on the docked keyboard switches to a full PC keyboard (Esc, F-keys, Ctrl, Alt, Super, arrows) that sends real key codes, with one-tap shortcuts and a touchpad, see below |
+| Technician mode | A toolbar key on the docked keyboard switches to a full PC keyboard (Esc, F-keys, Ctrl, Alt, Super, arrows) that sends real key codes, with one-tap shortcuts, see below |
 | Snippets | Texts and commands set in SUIT, typed with one tap from the toolbar, see below |
 | System UI | Lock screen and system dialogs: `session-modes: ["user", "unlock-dialog"]` |
-| SUIT controls | Essentials: a **SUIT Keyboard** row opens the keyboard page: on/off switch, a field to try it, and the settings in three tabs (below). The gear key in the keyboard's toolbar opens the same page |
+| SUIT controls | Essentials: a **SUIT Keyboard** row opens the keyboard page: on/off switch, a field to try it, and the settings in three tabs (below). The keyboard's settings panel links to the same page |
 | Out of scope | Sound, vibration, emoji, clipboard history |
 
 ## How it works
@@ -51,7 +53,8 @@ GNOME Shell
               │    ├─ glide.js         the decoder: swipe -> words (pure JS)
               │    └─ typing.js        typing aids: suggestions, typos, predictions,
               │                        capitals (pure JS)
-              ├─ pc.js                 technician mode: PC keys, shortcuts, touchpad (pure JS)
+              ├─ pc.js                 technician mode: PC keys, shortcuts (pure JS)
+              ├─ panel.js              the settings panel's tiles and what they change (pure JS)
               └─ snippets.js           the snippet panel's pages (pure JS)
 ```
 
@@ -168,8 +171,6 @@ LatinIME, the open keyboard it grew from. No code was taken from either.
 - Text goes to the app one input-method round at a time (`emitter.js`): Mutter sends the
   app "done" after a round of commits and deletions, and the app applies only the last
   commit of a round, so two taps released in one frame would lose a letter.
-- The touchpad keeps the cursor in sight: Mutter hides it at every touchscreen event (the
-  touchpad finger's too), so a pointer event follows each of them.
 
 **The decoder** (`glide.js`, no GNOME imports, also runs under plain gjs):
 
@@ -324,12 +325,6 @@ Ctrl  Fn  Super  Alt  Space  Alt|AltGr  Menu  ←  ↓  →   (Fn+← = Home, Fn
   Ctrl+Shift+C/V (terminals), Super+A. They send key symbols, so Ctrl+Z is undo on a
   German layout too, and add the modifiers that are on (Shift latched, then Alt+Tab
   goes back one window).
-- **Touchpad.** A toolbar key turns the key area into a touchpad: one finger moves the
-  pointer (faster for quick flicks), a tap clicks, two fingers tap for a right click and
-  move together to scroll (natural scrolling as set for touchpads), three fingers tap for
-  a middle click. Below the pad: sticky Ctrl, Shift and Alt for modified clicks, and the
-  two buttons (holding the left one while moving on the pad drags). While the pad shows,
-  the pointer keeps its window focus as in a remote desktop session.
 - **Docked only.** The float key is hidden in technician mode and the technician key
   while floating. No suggestions and no swipe typing there.
 - **Ends** when switched off, when the screen locks, and at the next login (the mode lives
@@ -408,8 +403,8 @@ OSK_TEST_DIR=/some/scratch tools/osk-test/e2e.py --suite core -k shift,floating
   held modifiers, Ctrl+A, arrows, Fn, Caps Lock, key repeat, Tab and Shift+Tab, Super twice
   and typing in the overview, Alt+Tab through the switcher, German legends with AltGr and
   ẞ, staying open on focus loss and mouse use, the hide key, ending on lock, floating and
-  the setting, the shortcut chips (copy, paste, undo, also on the German layout), the
-  touchpad (pointer, click, right click, two-finger scroll), no typing aids). **monitors** also fixes the keyboard to a screen and **lock**
+  the setting, the shortcut chips (copy, paste, undo, also on the German layout), no
+  typing aids). **monitors** also fixes the keyboard to a screen and **lock**
   hands the lock screen to GNOME's keyboard. Every suite ends by checking the shell log
   for JS errors and criticals.
   Screenshots go to `$OSK_TEST_DIR-shots` (or `$OSK_SHOTS`).

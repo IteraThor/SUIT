@@ -12,6 +12,7 @@ import * as InputSources from 'resource:///org/gnome/shell/ui/status/keyboard.js
 
 import {Emitter} from './emitter.js';
 import * as Model from './model.js';
+import * as Panel from './panel.js';
 import * as Pc from './pc.js';
 import {LONG_PRESS_MS} from './settings.js';
 import * as Snippets from './snippets.js';
@@ -40,9 +41,6 @@ const SIDE_PAD_ROWS = 0.12;
 // Technician mode: the PC keyboard's six rows (one of them lower) take the height of this
 // many letter rows
 const PC_KEY_ROWS = 5.4;
-// Modifiers of a click stay down this much longer: let go at once, they reach the app
-// before the click does (it comes from another device)
-const MOD_HOLD_MS = 60;
 
 const PURPOSES = {
     [Clutter.InputContentPurpose.DIGITS]: 'digits',
@@ -97,6 +95,9 @@ export class SuitKeyboard {
         this._suggestionsVisible = true;
         this._shownTech = this._techActive();  // the mode the keys on screen are for
         this._snippetsOpen = false;            // the snippet panel instead of the keys
+        this._settingsOpen = false;            // the settings panel instead of the keys
+        this._settingsPage = 0;
+        this._settingsPages = null;            // built for {cols, rows, sig}
         this._snippetPage = 0;
         this._snippetPages = null;             // built for {cols, rows, list}
 
@@ -108,9 +109,6 @@ export class SuitKeyboard {
         this._pcMods = new Pc.PcMods();
         this._pcDownMods = new Set();
         this._pcEngaged = new Set();
-        this._pcHolds = new Set();   // modifier codes kept down a moment after a click
-        this._holdSeq = 0;
-        this._pad = new Pc.PadGestures();
         this._keymap = global.stage.context.get_backend().get_default_seat().get_keymap();
 
         this._build();
@@ -136,7 +134,8 @@ export class SuitKeyboard {
     }
 
     _pageOpts() {
-        return {numberRow: this._cfg.number_row, hints: this._cfg.symbol_hints};
+        return {numberRow: this._cfg.number_row, hints: this._cfg.symbol_hints,
+            settingsKey: this._cfg.minimal && this._ctx.canChangeSettings()};
     }
 
     // ---- building ------------------------------------------------------------------------
@@ -167,15 +166,12 @@ export class SuitKeyboard {
         // Technician mode: a full PC keyboard (docked only)
         this._techButton = this._toolButton('osk-tech', () => this.setTech(!this._ctx.tech));
         this._toolbar.add_child(this._techButton);
-        // Technician mode: the key area as a touchpad
-        this._padButton = this._toolButton('osk-touchpad', () => this.setPad(!this._ctx.techPad));
-        this._toolbar.add_child(this._padButton);
         // Saved texts and commands (only when there are some)
         this._snippetButton = this._toolButton('osk-snippets', () => this.setSnippetsOpen(!this._snippetsOpen));
         this._toolbar.add_child(this._snippetButton);
-        // The keyboard's page in SUIT (only where SUIT is installed)
-        this._settingsButton = this._toolButton('osk-settings', () => this._openSettings());
-        this._settingsButton.visible = this._ctx.canOpenSettings();
+        // The settings panel (not on the lock screen); SUIT's keyboard page from there
+        this._settingsButton = this._toolButton('osk-settings', () => this.setSettingsOpen(!this._settingsOpen));
+        this._settingsButton.visible = this._ctx.canChangeSettings();
         this._toolbar.add_child(this._settingsButton);
         this._suggestions = new St.BoxLayout({style_class: 'suit-osk-suggestions', x_expand: true,
             x_align: Clutter.ActorAlign.CENTER});
@@ -191,6 +187,9 @@ export class SuitKeyboard {
             return chip;
         });
         this._toolbar.add_child(this._shortcuts);
+        // Lock: taps outside, a mouse or a field losing focus no longer close it (only the hide key)
+        this._lockButton = this._toolButton('osk-lock', () => this.setLocked(!this._ctx.locked));
+        this._toolbar.add_child(this._lockButton);
         this._hideButton = this._toolButton('osk-hide', () => this._dismiss());
         this._toolbar.add_child(this._hideButton);
         this._root.add_child(this._toolbar);
@@ -305,6 +304,30 @@ export class SuitKeyboard {
         return this._shown && this._techActive();
     }
 
+    // Open and staying open: technician mode or the lock
+    get keptShown() {
+        return this._shown && this._keptOpen();
+    }
+
+    // Minimal mode: no top row (technician mode keeps it for its shortcuts)
+    _minimal() {
+        return this._cfg.minimal && !this._techActive();
+    }
+
+    _keptOpen() {
+        return !!this._ctx.locked || this._techActive();
+    }
+
+    setLocked(on) {
+        this._ctx.locked = on; // shown on every keyboard (lockChanged)
+    }
+
+    lockChanged() {
+        this._syncToolbar();
+        if (this._settingsOpen)
+            this._showPage();
+    }
+
     open(immediate = false) {
         this._requested = true;
         this._clearTimeout('close');
@@ -394,12 +417,13 @@ export class SuitKeyboard {
     }
 
     // ---- config ----------------------------------------------------------------------------
-    configChanged() {
+    // Letters pages that fit the settings: languages, number row, symbol hints, settings key
+    _syncPageOpts() {
         const layouts = this._cfg.layouts;
         const opts = this._pageOpts();
         const was = this._state.pageOpts;
-        if (layouts.join() !== this._state.layoutIds.join() ||
-            opts.numberRow !== was.numberRow || opts.hints !== was.hints) {
+        if (layouts.join() !== this._state.layoutIds.join() || opts.numberRow !== was.numberRow ||
+            opts.hints !== was.hints || opts.settingsKey !== was.settingsKey) {
             const old = this._state;
             this._state = new Model.KeyboardState(layouts, old.layoutId, opts);
             this._state.setPurpose(old.purpose);
@@ -409,6 +433,10 @@ export class SuitKeyboard {
             }
             this._showPage();
         }
+    }
+
+    configChanged() {
+        this._syncPageOpts();
         if (!this._cfg.technician)
             this._ctx.tech = false;
         if (!this._cfg.snippets.length)
@@ -416,7 +444,7 @@ export class SuitKeyboard {
         this._glide.configChanged();
         this._syncTech();
         // New snippets show at once (and none: the keys come back)
-        if (this._snippetsOpen || this._currentPage?.name === 'snippets')
+        if (this._snippetsOpen || this._currentPage?.name === 'snippets' || this._settingsOpen)
             this._showPage();
         this._syncToolbar();
         this._applyKeyStyle();
@@ -440,7 +468,7 @@ export class SuitKeyboard {
         return this._cfg.technician && !!this._ctx.tech && !this._floating;
     }
 
-    // The PC keys or the touchpad on screen
+    // The PC keys on screen
     _onPcPage() {
         return !!this._currentPage?.tech;
     }
@@ -449,8 +477,6 @@ export class SuitKeyboard {
         if (!!this._ctx.tech === on)
             return;
         this._ctx.tech = on;
-        if (!on)
-            this._ctx.techPad = false;
         this._syncTech();
         this._relayout();
         this._updateSlide();
@@ -472,20 +498,10 @@ export class SuitKeyboard {
             return;
         this._shownTech = tech;
         this._snippetsOpen = false;
+        this._settingsOpen = false;
         this._cancelAllTrackers();
         this._pcReset();
         this._glide.reset(true);
-        this._showPage();
-        this._syncToolbar();
-    }
-
-    // The touchpad instead of the PC keys (technician mode)
-    setPad(on) {
-        if (!!this._ctx.techPad === on && !this._snippetsOpen)
-            return;
-        this._ctx.techPad = on;
-        this._snippetsOpen = false;
-        this._cancelAllTrackers();
         this._showPage();
         this._syncToolbar();
     }
@@ -494,10 +510,10 @@ export class SuitKeyboard {
         const tech = this._techActive();
         this._techButton.visible = this._cfg.technician && !this._floating;
         this._techButton.checked = tech;
-        this._padButton.visible = tech;
-        this._padButton.checked = tech && !!this._ctx.techPad && !this._snippetsOpen;
         this._snippetButton.visible = this._cfg.snippets.length > 0;
         this._snippetButton.checked = this._snippetsOpen;
+        this._settingsButton.checked = this._settingsOpen;
+        this._lockButton.checked = !!this._ctx.locked;
         // Floating is for the touch keyboard; suggestions are for text, shortcuts for the PC keys
         this._floatButton.visible = !tech;
         this._suggestions.visible = this._suggestionsVisible && !tech && !this._glide?.stripShown;
@@ -559,6 +575,8 @@ export class SuitKeyboard {
             return;
         this._snippetsOpen = open;
         this._snippetPage = 0;
+        if (open)
+            this._settingsOpen = false;
         this._cancelAllTrackers();
         this._glide.reset();
         this._showPage();
@@ -599,6 +617,79 @@ export class SuitKeyboard {
             this._emitter.enter();
     }
 
+    // ---- settings panel --------------------------------------------------------------------
+    // The common settings as tiles in the key area (panel.js); they save to the same file as
+    // SUIT's keyboard page, whose full page is one tap away
+    setSettingsOpen(open) {
+        open &&= this._ctx.canChangeSettings();
+        if (this._settingsOpen === open)
+            return;
+        this._settingsOpen = open;
+        this._settingsPage = 0;
+        if (open)
+            this._snippetsOpen = false;
+        this._cancelAllTrackers();
+        this._glide.reset();
+        this._showPage();
+        this._syncToolbar();
+    }
+
+    _settingsPageNow() {
+        const cols = Panel.settingsColumns(this._areaW || 1000);
+        const rows = Panel.settingsRows(this._keyRows());
+        const items = Panel.settingsItems(this._cfg, {
+            locked: !!this._ctx.locked, floating: this._floating, minimal: this._minimal(),
+            snippets: this._cfg.snippets.length > 0,
+        });
+        const suit = this._ctx.canOpenSettings();
+        const sig = `${cols}x${rows}|${suit}|${Panel.itemsSignature(items)}`;
+        if (this._settingsPages?.sig !== sig) {
+            this._dropPanelPages(this._settingsPages);
+            this._settingsPages = {sig, pages: Panel.settingsPages(items, cols, rows, {suit})};
+        }
+        const pages = this._settingsPages.pages;
+        this._settingsPage = clamp(this._settingsPage, 0, pages.length - 1);
+        return pages[this._settingsPage];
+    }
+
+    _dropPanelPages(built) {
+        for (const page of built?.pages ?? []) {
+            if (page === this._currentPage)
+                continue;
+            this._pages.get(page)?.container.destroy();
+            this._pages.delete(page);
+        }
+    }
+
+    _settingAct(s) {
+        switch (s.act) {
+        case 'back':
+            this.setSettingsOpen(false);
+            return;
+        case 'page':
+            this._settingsPage += s.dir;
+            this._showPage();
+            return;
+        case 'suit':
+            this._openSettings();
+            return;
+        }
+        const locked = !!this._ctx.locked;
+        const r = Panel.applySetting(this._cfg, s.item, s.act, {locked});
+        if (r?.action === 'hide')
+            this._dismiss();
+        else if (r?.action === 'float')
+            this.setFloating(!this._floating);
+        else if (r?.action === 'tech')
+            this.setTech(true);
+        else if (r?.action === 'snippets')
+            this.setSnippetsOpen(true);
+        else if (r?.lock !== undefined)
+            this.setLocked(r.lock);
+        else if (r)
+            this._ctx.setConfig(r.key, r.value);
+    }
+
     // ---- triggers --------------------------------------------------------------------------
     _onPanelState(state) {
         if (this._inhibited())
@@ -618,7 +709,7 @@ export class SuitKeyboard {
             }
             this.open();
         } else if (state === Clutter.InputPanelState.OFF) {
-            if (!this._techActive())
+            if (!this._keptOpen())
                 this.close();
         } else if (state === Clutter.InputPanelState.TOGGLE) {
             if (this._shown)
@@ -677,7 +768,7 @@ export class SuitKeyboard {
             this.open();
         } else if (this._shellFocus) {
             this._shellFocus = null;
-            if (!this._techActive())
+            if (!this._keptOpen())
                 this.close();
         }
     }
@@ -725,9 +816,9 @@ export class SuitKeyboard {
         this._updateSlide();
     }
 
-    // Technician mode stays: a mouse without a keyboard is one way to service a machine
+    // Technician mode and the lock stay: a mouse without a keyboard is one way to service a machine
     mouseUsed() {
-        if (this._shown && !this._techActive())
+        if (this._shown && !this._keptOpen())
             this.close(true);
     }
 
@@ -828,7 +919,8 @@ export class SuitKeyboard {
         this._clearTimeouts(['open', 'close']);
         if (!this._requested || this._inhibited())
             return;
-        this._settingsButton.visible = this._ctx.canOpenSettings();
+        this._settingsButton.visible = this._ctx.canChangeSettings();
+        this._syncPageOpts(); // the settings key follows whether settings may change here
         this._pickMonitor();
         this._relayout();
         this._glide.prepare();
@@ -866,7 +958,6 @@ export class SuitKeyboard {
             });
         }
         this.actor.emit('visibility-changed');
-        this._syncPointerFocus();
         this._updateSlide();
     }
 
@@ -875,8 +966,12 @@ export class SuitKeyboard {
         if (!this._shown)
             return;
         this._shown = false;
-        this._syncPointerFocus();
         this._cancelAllTrackers();
+        if (this._settingsOpen) {
+            this._settingsOpen = false; // opens on the keys next time
+            this._showPage();
+            this._syncToolbar();
+        }
         this._pcReset();
         this._glide.reset();
         this._unslide();
@@ -930,20 +1025,26 @@ export class SuitKeyboard {
     _metrics() {
         const mon = this._monitor;
         const landscape = mon.width > mon.height;
-        const scale = clamp(this._cfg.height / 100, 0.6, 1.5);
+        // Key sizes of their own when docked and floating; technician mode keeps the standard ones
+        const tech = this._techActive();
+        const pct = (key, hi) => (tech ? 1 : clamp(this._cfg[key] / 100, 0.6, hi));
         const share = landscape ? 0.40 : 0.30;
         // Row height from a keyboard with a number row; without one it is a row shorter
         const fullRows = 5 + TOOLBAR_ROWS + BOTTOM_PAD_ROWS;
-        let rowH = mon.height * share * scale / fullRows;
-        rowH = clamp(rowH, 34, Math.min(120, mon.height * 0.55 / fullRows));
+        const rowFor = scale => clamp(mon.height * share * scale / fullRows, 34,
+            Math.min(120, mon.height * 0.55 / fullRows));
+        const floatScale = pct('float_height', 1.5);
+        const dockRowH = rowFor(pct('height', 1.5));
+        const floatRowH = rowFor(floatScale);
         const keyRows = this._keyRows();
-        const dockH = Math.round(rowH * (keyRows + TOOLBAR_ROWS + BOTTOM_PAD_ROWS));
-        const width = clamp(this._cfg.float_width / 100, 0.6, 1.5);
-        const baseW = clamp(Math.min(mon.width, mon.height) * 0.62 * Math.sqrt(scale), 340, 680);
+        const top = this._minimal() ? 0 : TOOLBAR_ROWS;
+        const dockH = Math.round(dockRowH * (keyRows + top + BOTTOM_PAD_ROWS));
+        const width = pct('float_width', 1.5);
+        const baseW = clamp(Math.min(mon.width, mon.height) * 0.62 * Math.sqrt(floatScale), 340, 680);
         const floatW = Math.round(clamp(baseW * width, Math.min(300, mon.width - 2 * FLOAT_MARGIN),
             mon.width - 2 * FLOAT_MARGIN));
-        const floatH = Math.round(rowH * (keyRows + TOOLBAR_ROWS + HANDLE_ROWS));
-        return {mon, rowH, dockH, floatW, floatH};
+        const floatH = Math.round(floatRowH * (keyRows + top + HANDLE_ROWS));
+        return {mon, dockRowH, floatRowH, dockH, floatW, floatH, dockKeysW: pct('dock_width', 1)};
     }
 
     _floatPosition(m) {
@@ -973,7 +1074,9 @@ export class SuitKeyboard {
         this._Y = Math.round(lerp(m.mon.height - m.dockH, fy, t));
         this._W = W;
         this._H = H;
-        this._rowH = m.rowH;
+        this._rowH = lerp(m.dockRowH, m.floatRowH, t);
+        // Docked keys narrower than the screen: centered (the panels keep the whole width)
+        this._keysW = lerp(m.dockKeysW, 1, t);
 
         this.actor.set_size(W, H);
         this._root.set_size(W, H);
@@ -994,26 +1097,29 @@ export class SuitKeyboard {
             }
         }
 
-        const rowH = m.rowH;
+        const rowH = this._rowH;
         const side = Math.round(rowH * SIDE_PAD_ROWS * lerp(1, 0.8, t));
         const toolH = Math.round(rowH * TOOLBAR_ROWS);
+        // Minimal mode: no top row, its keys are in the settings panel
+        const topH = this._minimal() ? 0 : toolH;
         const bottom = Math.round(lerp(rowH * BOTTOM_PAD_ROWS, rowH * HANDLE_ROWS, t));
         this._toolbar.set_position(side, 0);
         this._toolbar.set_size(W - 2 * side, toolH);
+        this._toolbar.visible = topH > 0;
         this._handle.set_position(0, H - bottom);
         this._handle.set_size(W, bottom);
         this._handle.opacity = Math.round(255 * clamp((t - 0.4) / 0.6, 0, 1));
         this._handle.reactive = this._floating;
         const areaW = W - 2 * side;
-        const areaH = H - toolH - bottom;
-        this._keyArea.set_position(side, toolH);
+        const areaH = H - topH - bottom;
+        this._keyArea.set_position(side, topH);
         this._keyArea.set_size(areaW, areaH);
-        this._overlay.set_position(side, toolH);
+        this._overlay.set_position(side, topH);
         this._areaW = areaW;
         this._areaH = areaH;
 
         const iconSize = Math.round(toolH * 0.56);
-        for (const b of [this._floatButton, this._techButton, this._padButton, this._snippetButton,
+        for (const b of [this._floatButton, this._techButton, this._snippetButton, this._lockButton,
             this._settingsButton, this._hideButton]) {
             b.child.icon_size = iconSize;
             b.set_size(Math.round(toolH * 1.25), toolH);
@@ -1031,20 +1137,22 @@ export class SuitKeyboard {
                 `padding: 0 ${Math.round(chipFont * 0.8)}px;`);
         this._shortcuts.set_style(`spacing: ${this._chipGap()}px;`);
         this._fitShortcuts();
-        // The snippet panel's tiles follow the size (columns, rows)
-        if (this._snippetsOpen)
+        // The snippet and settings panels' tiles follow the size (columns, rows)
+        if (this._snippetsOpen || this._settingsOpen)
             this._showPage();
         this._layoutPage();
     }
 
     // ---- pages and keys --------------------------------------------------------------------
-    // What the key area shows: the snippet panel, technician mode's keys or touchpad, or the
+    // What the key area shows: the settings or snippet panel, technician mode's keys, or the
     // keyboard's current page
     _wantedPage() {
+        if (this._settingsOpen)
+            return this._settingsPageNow();
         if (this._snippetsOpen && this._cfg.snippets.length)
             return this._snippetPageNow();
         if (this._techActive())
-            return this._ctx.techPad ? Pc.padPage() : Pc.pcPage(this._pcKeymap());
+            return Pc.pcPage(this._pcKeymap());
         return this._state.currentPage();
     }
 
@@ -1055,15 +1163,15 @@ export class SuitKeyboard {
             return;
         }
         const old = this._currentPage;
-        if (old?.name === 'snippets' && !this._snippetPages?.pages.includes(old)) {
-            // a snippet page of settings or a size that are gone
+        if ((old?.name === 'snippets' && !this._snippetPages?.pages.includes(old)) ||
+            (old?.name === 'settings' && !this._settingsPages?.pages.includes(old))) {
+            // a panel page of settings or a size that are gone
             this._pages.get(old).container.destroy();
             this._pages.delete(old);
         } else if (old) {
             this._pages.get(old).container.hide();
         }
         this._currentPage = page;
-        this._syncPointerFocus();
         this._ensurePage(page).container.show();
         this._layoutPage();
         this._refreshKeys();
@@ -1089,13 +1197,14 @@ export class SuitKeyboard {
         let text = null;
         switch (spec.type) {
         case 'char':
-            classes.push(spec.text.length > 1 && !spec.label ? 'wide-text' : 'char');
+            classes.push([...(spec.label ?? spec.text)].length > 1 ? 'wide-text' : 'char');
             text = spec.label ?? spec.text;
             break;
         case 'shift': classes.push('fn', 'shift'); iconName = 'osk-shift'; break;
         case 'backspace': classes.push('fn'); iconName = 'osk-backspace'; break;
         case 'enter': classes.push('enter'); iconName = 'osk-enter'; break;
         case 'globe': classes.push('fn'); iconName = 'osk-globe'; break;
+        case 'settings': classes.push('fn'); iconName = 'osk-settings'; break;
         case 'page': classes.push('fn', 'page'); text = spec.label; break;
         case 'space': classes.push('space'); if (spec.icon) iconName = 'osk-space'; else text = ''; break;
         case 'pc':
@@ -1107,6 +1216,16 @@ export class SuitKeyboard {
             break;
         case 'snippet':
             return this._makeSnippetTile(spec);
+        case 'setting':
+            if (spec.act === 'tap')
+                return this._makeSettingTile(spec);
+            classes.push('fn', 'setnav', ...spec.act === 'dec' || spec.act === 'inc' ? ['step'] : [],
+                ...spec.off ? ['off'] : []);
+            if (spec.icon)
+                iconName = spec.icon;
+            else
+                text = spec.label;
+            break;
         case 'snipback': classes.push('fn'); iconName = spec.icon; break;
         case 'snipnav': classes.push('fn', 'snipnav', ...spec.off ? ['off'] : []); text = spec.label; break;
         case 'blank': classes.push('blank'); text = spec.label ?? ''; break;
@@ -1182,16 +1301,49 @@ export class SuitKeyboard {
         return {spec, actor, label: null, icon: null, sub: null};
     }
 
+    // A setting on one line: an icon (the toolbar's keys), its name and its value (sizes and
+    // choices); highlighted when on (or not at 100 %)
+    _makeSettingTile(spec) {
+        const item = spec.item;
+        const classes = ['suit-osk-key', 'setting'];
+        if (item.on)
+            classes.push('on');
+        if (spec.off)
+            classes.push('off');
+        const actor = new St.Widget({style_class: classes.join(' '), layout_manager: new Clutter.BinLayout()});
+        const box = new St.BoxLayout({
+            style_class: 'suit-osk-setting-box',
+            x_expand: true, y_expand: true, y_align: Clutter.ActorAlign.CENTER, x_align: Clutter.ActorAlign.CENTER,
+        });
+        const key = {spec, actor, label: null, icon: null, sub: null};
+        if (item.icon) {
+            key.icon = new St.Icon({gicon: this._icon(item.icon), style_class: 'suit-osk-setting-icon',
+                y_align: Clutter.ActorAlign.CENTER});
+            box.add_child(key.icon);
+        }
+        box.add_child(new St.Label({text: item.title, style_class: 'suit-osk-setting-title',
+            y_align: Clutter.ActorAlign.CENTER}));
+        if (item.value) {
+            box.add_child(new St.Label({text: item.value, style_class: 'suit-osk-setting-value',
+                y_align: Clutter.ActorAlign.CENTER}));
+        }
+        actor.add_child(box);
+        return key;
+    }
+
     _layoutPage() {
         const page = this._currentPage;
         if (!page || !this._areaW)
             return;
         const p = this._ensurePage(page);
-        const sizeKey = `${this._areaW}x${this._areaH}`;
+        // Docked keys narrower than the area (centered); the panels keep the whole width
+        const panel = page.name === 'snippets' || page.name === 'settings';
+        const keysW = panel ? this._areaW : Math.round(this._areaW * (this._keysW ?? 1));
+        const sizeKey = `${this._areaW}x${this._areaH}x${keysW}`;
         if (p.size === sizeKey)
             return;
         p.size = sizeKey;
-        p.geometry = Model.layoutPage(page, this._areaW, this._areaH);
+        p.geometry = Model.layoutPage(page, this._areaW, this._areaH, {keysWidth: keysW});
         p.container.set_size(this._areaW, this._areaH);
         const rowH = p.geometry.rowH;
         const keyH = rowH - p.geometry.gapY;
@@ -1213,10 +1365,47 @@ export class SuitKeyboard {
             k.actor.set_position(Math.round(g.x), Math.round(g.y));
             k.actor.set_size(Math.round(g.w), Math.round(g.h));
         });
+        this._fitLabels(p);
+    }
+
+    // Labels longer than their key (.com on a narrow floating keyboard) shrink to fit
+    _fitLabels(p) {
+        // Sizes need the theme: not before the page is on the stage (_layoutPage comes again)
+        if (!p.container.get_stage())
+            return;
+        for (const k of p.keys) {
+            if (!k.label || !k.geom)
+                continue;
+            if ([...k.label.text].length < 2) {
+                if (k.fitted) {
+                    k.label.set_style(null);
+                    k.fitted = false;
+                }
+                continue;
+            }
+            k.label.set_style(null);
+            k.fitted = false;
+            const [, nat] = k.label.get_preferred_width(-1);
+            const max = k.geom.w * 0.84;
+            if (nat > max) {
+                // in em of the key's font, whatever unit the theme resolved them to
+                const em = k.label.get_theme_node().get_font().get_size() /
+                    k.actor.get_theme_node().get_font().get_size();
+                k.label.set_style(`font-size: ${(em * max / nat).toFixed(3)}em;`);
+                k.fitted = true;
+            }
+        }
     }
 
     // Labels and icons that depend on the shift state or the layout
     _refreshKeys() {
+        this._refreshKeyLabels();
+        const p = this._pages.get(this._currentPage);
+        if (p?.geometry)
+            this._fitLabels(p);
+    }
+
+    _refreshKeyLabels() {
         const p = this._pages.get(this._currentPage);
         if (!p)
             return;
@@ -1306,18 +1495,6 @@ export class SuitKeyboard {
             this._refreshKeys();
             return;
         }
-        if (s.pad) {
-            this._padDown(tr);
-            return;
-        }
-        if (s.mouse) {
-            // A button held with the modifiers that are on (Shift-click), like a key
-            this._pcPressMods(tr);
-            tr.mouse = s.mouse;
-            this._emitter.button(s.mouse, true);
-            this._refreshKeys();
-            return;
-        }
         const st = this._pcLabelState();
         const active = this._pcPressMods(tr);
         tr.pcCode = Pc.codeFor(s, st);
@@ -1347,76 +1524,8 @@ export class SuitKeyboard {
         return active;
     }
 
-    // ---- the touchpad ------------------------------------------------------------------------
-    _padDown(tr) {
-        tr.pad = true;
-        this._pad.slop = Math.max(8, this._rowH * 0.14);
-        this._padActions(this._pad.down(tr.id, tr.x0, tr.y0, GLib.get_monotonic_time() / 1000));
-    }
-
-    _padMove(tr, x, y) {
-        this._padActions(this._pad.move(tr.id, x, y, GLib.get_monotonic_time() / 1000));
-    }
-
-    _padUp(tr) {
-        this._padActions(this._pad.up(tr.id, GLib.get_monotonic_time() / 1000, !!tr.cancelled));
-    }
-
-    _padActions(actions) {
-        if (!actions.some(a => a.move))
-            this._emitter.showPointer();
-        for (const a of actions) {
-            if (a.move) {
-                this._emitter.pointerMove(...a.move);
-            } else if (a.click) {
-                const active = this._pcPressMods(null);
-                this._emitter.click(a.click);
-                this._pcHoldMods(Pc.modCodes(active));
-                this._pcSyncMods();
-                this._refreshKeys();
-            } else if (a.scroll) {
-                // Natural scrolling (the content follows the fingers) as set for touchpads
-                const f = (this._naturalScroll() ? -1 : 1) * Pc.PAD.SCROLL_GAIN;
-                this._emitter.scroll(f * a.scroll[0], f * a.scroll[1]);
-            } else if (a.scrollEnd) {
-                this._emitter.scroll(0, 0, true);
-            }
-        }
-    }
-
-    // A finger on the screen hides the cursor and takes the pointer's focus off the window
-    // under it, so clicks would go nowhere. While the touchpad shows, the pointer keeps both
-    // (as during a remote desktop session).
-    _syncPointerFocus() {
-        const want = this._shown && this._currentPage?.name === 'pad';
-        if (want === !!this._unfocusInhibited)
-            return;
-        this._unfocusInhibited = want;
-        const seat = global.stage.context.get_backend().get_default_seat();
-        if (want)
-            seat.inhibit_unfocus();
-        else
-            seat.uninhibit_unfocus();
-    }
-
-    _naturalScroll() {
-        if (this._touchpadSettings === undefined) {
-            const id = 'org.gnome.desktop.peripherals.touchpad';
-            const schema = Gio.SettingsSchemaSource.get_default()?.lookup(id, true);
-            this._touchpadSettings = schema?.has_key('natural-scroll') ? new Gio.Settings({schema_id: id}) : null;
-        }
-        return this._touchpadSettings?.get_boolean('natural-scroll') ?? true;
-    }
-
     _pcUp(tr) {
-        if (tr.pad) {
-            this._padUp(tr);
-            return;
-        }
-        if (tr.mouse) {
-            this._emitter.button(tr.mouse, false);
-            this._pcHoldMods(tr.pcMods ?? []);
-        } else if (tr.pcMod) {
+        if (tr.pcMod) {
             if (tr.cancelled) {
                 this._pcMods.drop(tr.pcMod);
             } else if (this._pcMods.up(tr.pcMod, GLib.get_monotonic_time() / 1000) === 'alone') {
@@ -1446,10 +1555,6 @@ export class SuitKeyboard {
             for (const code of t.pcMods ?? [])
                 want.add(code);
         }
-        for (const hold of this._pcHolds) {
-            for (const code of hold)
-                want.add(code);
-        }
         for (const code of [...this._pcDownMods]) {
             if (!want.has(code)) {
                 this._emitter.releaseCode(code);
@@ -1458,26 +1563,11 @@ export class SuitKeyboard {
         }
     }
 
-    _pcHoldMods(codes) {
-        if (!codes.length)
-            return;
-        const hold = new Set(codes);
-        this._pcHolds.add(hold);
-        this._timeout(`mod-hold-${++this._holdSeq}`, MOD_HOLD_MS, () => {
-            this._pcHolds.delete(hold);
-            this._pcSyncMods();
-            this._refreshKeys();
-        });
-    }
-
     // Everything up and off (hiding, leaving technician mode)
     _pcReset() {
         this._pcMods.clear();
         this._pcEngaged.clear();
         this._pcDownMods.clear();
-        this._pcHolds.clear();
-        this._pad.reset();
-        this._emitter.releaseButtons();
         this._emitter.releaseAllCodes();
         if (this._onPcPage())
             this._refreshKeys();
@@ -1562,9 +1652,6 @@ export class SuitKeyboard {
         const key = this._keyAt(x, y);
         if (!key || key.spec.type === 'blank')
             return;
-        // The touchpad is for fingers: a click there is the touchpad's own pointer
-        if (id === 'ptr' && (key.spec.pad || key.spec.mouse))
-            return;
         // One finger at a time while swiping
         if ([...this._trackers.values()].some(t => t.mode === 'glide'))
             return;
@@ -1620,7 +1707,7 @@ export class SuitKeyboard {
     // Snippet tiles and their page keys act like buttons: they type where the finger lifts
     // only if that is still on them
     _isButtonKey(type) {
-        return ['snippet', 'snipnav', 'snipback'].includes(type);
+        return ['snippet', 'snipnav', 'snipback', 'setting'].includes(type);
     }
 
     _keyEvent(tr, phase, sx, sy) {
@@ -1643,10 +1730,6 @@ export class SuitKeyboard {
     }
 
     _keyMove(tr, x, y) {
-        if (tr.pad) {
-            this._padMove(tr, x, y);
-            return;
-        }
         // A PC key stays down wherever the finger goes, like a physical one
         if (tr.start === 'pc')
             return;
@@ -1711,7 +1794,7 @@ export class SuitKeyboard {
             this._keyMove(tr, x, y);
             return;
         }
-        if (['backspace', 'shift', 'space', 'globe', 'enter'].includes(tr.start))
+        if (['backspace', 'shift', 'space', 'globe', 'settings', 'enter'].includes(tr.start))
             return;
         // Sliding over the keys: the key under the finger is the one that types
         const key = this._keyAt(x, y);
@@ -1795,6 +1878,9 @@ export class SuitKeyboard {
         case 'globe':
             this._nextLayout();
             break;
+        case 'settings':
+            this.setSettingsOpen(true);
+            break;
         case 'page':
             this._state.setPage(s.to);
             this._showPage();
@@ -1814,6 +1900,13 @@ export class SuitKeyboard {
         case 'snipback':
             if (!tr.off)
                 this.setSnippetsOpen(false);
+            break;
+        case 'setting':
+            // Let go of the key first: a change rebuilds the panel and destroys it
+            this._setPressed(tr.key, false);
+            tr.key = null;
+            if (!tr.off && !s.off)
+                this._settingAct(s);
             break;
         }
     }
@@ -2264,7 +2357,6 @@ export class SuitKeyboard {
         this._signals = [];
         this._unslide();
         this._shown = false;
-        this._syncPointerFocus();
         this._glide.destroy();
         this._emitter.destroy();
         this._restoreUnredirect();

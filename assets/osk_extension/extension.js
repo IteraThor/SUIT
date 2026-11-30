@@ -54,7 +54,7 @@ export default class SuitOskExtension extends Extension {
         this._store = readJson(STORE_PATH) ?? {};
         // Technician mode: kept here (keyboards come and go), never saved, off when the screen locks
         this._tech = false;
-        this._techPad = false;   // technician mode shows the touchpad
+        this._locked = false;    // the lock key: stays open until the hide key (never saved)
         this._keyboards = new Set();
         this._lastTouch = null;
         this._touchMonitor = -1;
@@ -158,10 +158,13 @@ export default class SuitOskExtension extends Extension {
 
     // Technician mode ends when the screen locks: whoever comes next gets the normal keyboard
     _endTechOnLock() {
-        if (!Main.sessionMode.isLocked || !this._tech)
+        if (!Main.sessionMode.isLocked)
+            return;
+        if (this._locked)
+            this._context().locked = false;
+        if (!this._tech)
             return;
         this._tech = false;
-        this._techPad = false;
         for (const kb of this._keyboards)
             kb.endTech();
     }
@@ -196,7 +199,7 @@ export default class SuitOskExtension extends Extension {
         // stays (a mouse but no keyboard is a common way to service a machine)
         this._injections.overrideMethod(KeyboardUI.KeyboardManager.prototype, '_lastDeviceIsTouchscreen',
             original => function () {
-                return !!this._keyboard?._suit?.techShown || original.call(this);
+                return !!this._keyboard?._suit?.keptShown || original.call(this);
             });
         // Technician mode picks a window like a physical keyboard: Alt held, Tab tapped. The
         // window switcher closes on any touch outside it, and it covers the whole screen
@@ -314,11 +317,13 @@ export default class SuitOskExtension extends Extension {
             set tech(on) {
                 ext._tech = on;
             },
-            get techPad() {
-                return ext._techPad;
+            get locked() {
+                return ext._locked;
             },
-            set techPad(on) {
-                ext._techPad = on;
+            set locked(on) {
+                ext._locked = on;
+                for (const kb of ext._keyboards)
+                    kb.lockChanged();
             },
             get glide() {
                 return ext._glide;
@@ -333,6 +338,9 @@ export default class SuitOskExtension extends Extension {
             canOpenSettings: () => Main.sessionMode.allowSettings &&
                 !!Shell.AppSystem.get_default().lookup_app(SUIT_APP),
             openSettings: () => ext._openSettings(),
+            // The keyboard's own settings panel: not on the lock or login screen
+            canChangeSettings: () => Main.sessionMode.allowSettings,
+            setConfig: (key, value) => ext._setConfig(key, value),
             forget: kb => ext._keyboards?.delete(kb),
         };
     }
@@ -449,6 +457,20 @@ export default class SuitOskExtension extends Extension {
         } catch (e) {
             console.warn(`${LOG_PREFIX} cannot watch ${CONFIG_PATH}: ${e.message}`);
         }
+    }
+
+    // One setting from the keyboard's panel: the file keeps the others (and anything it does
+    // not know), and the keyboards follow at once instead of waiting for the file monitor
+    _setConfig(key, value) {
+        const raw = readJson(CONFIG_PATH);
+        const cfg = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {...this._config};
+        cfg[key] = value;
+        try {
+            GLib.file_set_contents(CONFIG_PATH, `${JSON.stringify(cfg, null, 2)}\n`);
+        } catch (e) {
+            console.warn(`${LOG_PREFIX} cannot save ${CONFIG_PATH}: ${e.message}`);
+        }
+        this._reloadConfig();
     }
 
     _reloadConfig() {

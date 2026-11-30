@@ -125,7 +125,7 @@ impl KeyboardView {
         me.add_flag(&gk, "Number Row", "Digits in a row of their own. Off: hold a key of the top letter row for its digit.", "number_row");
         me.add_flag(&gk, "Symbol Hints", "Symbols on the other letter keys too. Hold a key to type its symbol.", "symbol_hints");
         me.add_choice(&gk, "Key Style", "key_style", opts(&[("tiles", "Tiles"), ("flat", "Flat")]));
-        me.add_flag(&gk, "Technician Mode Key", "A key on the docked keyboard switches to a full PC keyboard with Esc, F1–F12, Ctrl, Alt, Super and the arrow keys, one-tap shortcuts and a touchpad, to service this machine without a real keyboard or mouse.", "technician");
+        me.add_flag(&gk, "Technician Mode Key", "A key on the docked keyboard switches to a full PC keyboard with Esc, F1–F12, Ctrl, Alt, Super and the arrow keys, and one-tap shortcuts, to service this machine without a real keyboard or mouse.", "technician");
         let gl = group(&tr("Languages"), &tr("The globe key switches between them. One always stays on."));
         keys.append(&gl);
         for (id, name) in desktop::OSK_LAYOUTS {
@@ -135,8 +135,11 @@ impl KeyboardView {
         // Placement
         let gp = adw::PreferencesGroup::new();
         place.append(&gp);
-        me.add_percent(&gp, "Keyboard Height", "height");
+        me.add_percent(&gp, "Docked Key Height", "height");
+        me.add_percent(&gp, "Docked Key Width", "dock_width");
+        me.add_percent(&gp, "Floating Key Height", "float_height");
         me.add_percent(&gp, "Floating Width", "float_width");
+        me.add_flag(&gp, "Minimal Mode", "No row above the keys: a settings key takes the globe's place (hold the space bar to switch languages), and hide, float, technician mode and snippets are in its settings.", "minimal");
         me.add_flag(&gp, "Lift Windows", "Slide the window up so the text field stays above the keyboard.", "lift_window");
         gp.add(&me.row_screen);
         me.add_flag(&gp, "Swipe Up to Open", "Swipe up from the bottom edge to open the keyboard, also without a text field.", "edge_swipe");
@@ -394,15 +397,26 @@ impl KeyboardView {
     fn add_percent(self: &Rc<Self>, g: &adw::PreferencesGroup, title: &str, key: &'static str) {
         let row = adw::ActionRow::new();
         row.set_title(&esc(&tr(title)));
-        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, desktop::OSK_PERCENT_MIN as f64, desktop::OSK_PERCENT_MAX as f64, 5.0);
+        let (lo, hi) = desktop::osk_percent_range(key);
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, lo as f64, hi as f64, 5.0);
         scale.set_size_request(240, -1);
         scale.set_valign(gtk::Align::Center);
         scale.set_draw_value(true);
         scale.set_value_pos(gtk::PositionType::Left);
         scale.set_format_value_func(|_, v| format!("{:.0} %", v));
         scale.set_value(self.config.borrow()[key].as_f64().unwrap_or(100.0));
+        // Back to 100 %: hard to hit exactly by dragging
+        let reset = gtk::Button::from_icon_name("edit-undo-symbolic");
+        reset.add_css_class("flat");
+        reset.set_valign(gtk::Align::Center);
+        reset.set_tooltip_text(Some(&tr("Reset to 100 %")));
+        reset.set_sensitive(scale.value().round() != 100.0);
+        let s2 = scale.clone();
+        reset.connect_clicked(move |_| s2.set_value(100.0));
         let m = Rc::downgrade(self);
+        let r2 = reset.clone();
         scale.connect_value_changed(move |s| {
+            r2.set_sensitive(s.value().round() != 100.0);
             let Some(m) = m.upgrade() else { return };
             if m.updating.get() {
                 return;
@@ -419,6 +433,7 @@ impl KeyboardView {
             m.save_ids.borrow_mut().insert(key, id);
         });
         row.add_suffix(&scale);
+        row.add_suffix(&reset);
         g.add(&row);
         self.scales.borrow_mut().push((scale, key));
     }

@@ -65,7 +65,7 @@ export function upper(text) {
     return UPPER[text] ?? text.toUpperCase();
 }
 
-function bottomRow(id, purpose, layoutCount) {
+function bottomRow(id, purpose, layoutCount, opts = {}) {
     const keys = [{type: 'page', to: 'symbols1', label: '?123', w: 1.5}];
     if (purpose === 'email')
         keys.push(c('@'));
@@ -73,7 +73,10 @@ function bottomRow(id, purpose, layoutCount) {
         keys.push(c('/'));
     else
         keys.push(c(',', {alts: COMMA_ALTS}));
-    if (layoutCount > 1)
+    // Minimal mode: the settings key instead of the globe (a held space bar switches languages)
+    if (opts.settingsKey)
+        keys.push({type: 'settings'});
+    else if (layoutCount > 1)
         keys.push({type: 'globe'});
     keys.push({type: 'space', w: 'fill'});
     if (purpose === 'url')
@@ -138,7 +141,7 @@ function lettersPage(id, purpose, layoutCount, opts) {
         {keys: hintedChars(r1, h1, !numberRow)},
         {keys: hintedChars(r2, h2, symbols)},
         {keys: [{type: 'shift', w: 'fill'}, ...hintedChars(r3, h3, symbols), {type: 'backspace', w: 'fill'}]},
-        bottomRow(id, purpose, layoutCount),
+        bottomRow(id, purpose, layoutCount, opts),
     ];
     if (numberRow)
         rows.unshift(fillRow(chars('1234567890')));
@@ -270,11 +273,11 @@ function lettersVariant(purpose) {
 }
 
 const _pageCache = new Map();
-// opts (letters page only): {numberRow: true, hints: false}
+// opts (letters page only): {numberRow: true, hints: false, settingsKey: false}
 export function getPage(layoutId, pageName, purpose = 'normal', layoutCount = LAYOUT_IDS.length, opts = {}) {
     const letters = pageName === 'letters';
     const variant = letters ? lettersVariant(purpose) : '';
-    const keyOpts = letters ? `${opts.numberRow !== false ? 'n' : ''}${opts.hints ? 'h' : ''}` : '';
+    const keyOpts = letters ? `${opts.numberRow !== false ? 'n' : ''}${opts.hints ? 'h' : ''}${opts.settingsKey ? 's' : ''}` : '';
     const cacheKey = `${layoutId}/${pageName}/${variant}/${layoutCount}/${keyOpts}`;
     let page = _pageCache.get(cacheKey);
     if (page)
@@ -307,7 +310,8 @@ export function layoutPage(page, width, height, opts = {}) {
     const weights = rows.map(row => row.h ?? 1);
     const rowH = height / weights.reduce((a, b) => a + b, 0);
     const maxAspect = page.maxUnitAspect ?? opts.maxUnitAspect ?? 2.2;
-    const unit = Math.min(width / page.columns, rowH * maxAspect);
+    // keysWidth: the keys take only this much of the width, centered (docked key width)
+    const unit = Math.min((opts.keysWidth ?? width) / page.columns, rowH * maxAspect);
     const pageW = unit * page.columns;
     const x0 = (width - pageW) / 2;
     const gapX = opts.gapX ?? Math.max(2, Math.min(unit * 0.12, rowH * 0.16));

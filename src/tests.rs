@@ -659,6 +659,10 @@ fn keyboard_settings_normalize() {
     }));
     assert_eq!(n["height"], 150);
     assert_eq!(n["float_width"], 60);
+    let sizes = desktop::normalize_osk_settings(&json!({"dock_width": 130, "float_height": 20, "minimal": true}));
+    assert_eq!(sizes["dock_width"], 100, "docked keys only get narrower");
+    assert_eq!(sizes["float_height"], 60);
+    assert_eq!(sizes["minimal"], true);
     assert_eq!(n["number_row"], false, "a bad value is the default");
     assert_eq!(n["key_style"], "tiles");
     assert_eq!(n["long_press"], "long");

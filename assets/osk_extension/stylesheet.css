@@ -153,27 +153,6 @@
   background-color: #cbdefd;
 }
 
-/* Technician mode's touchpad: the pad (a faint touchpad icon in its middle) and its buttons.
-   They keep their shapes in the flat style too. */
-.suit-osk-key.pad,
-.suit-osk.flat .suit-osk-key.pad {
-  background-color: #2a2c31;
-  border: 1px solid #45484f;
-  color: #55585f;
-}
-.suit-osk-key.pad:active,
-.suit-osk.flat .suit-osk-key.pad:active {
-  background-color: #2e3036;
-}
-.suit-osk-key.mouse,
-.suit-osk.flat .suit-osk-key.mouse {
-  background-color: #34373d;
-}
-.suit-osk-key.mouse:active,
-.suit-osk.flat .suit-osk-key.mouse:active {
-  background-color: #5a5d64;
-}
-
 /* The snippet panel: a tile per snippet (name, then the text), the way back, ◀ n / m ▶ */
 .suit-osk-key.snippet,
 .suit-osk.flat .suit-osk-key.snippet {
@@ -209,6 +188,48 @@
   font-size: 0.6em;
 }
 .suit-osk-key.off {
+  color: #5d6068;
+}
+
+/* The settings panel: a tile per setting (name, then the value), highlighted when on */
+.suit-osk-key.setting,
+.suit-osk.flat .suit-osk-key.setting {
+  background-color: #2c3038;
+}
+.suit-osk-key.setting:active,
+.suit-osk.flat .suit-osk-key.setting:active {
+  background-color: #464c58;
+}
+.suit-osk-key.setting.on,
+.suit-osk.flat .suit-osk-key.setting.on {
+  background-color: #a8c7fa;
+  color: #062e6f;
+}
+.suit-osk-key.setting.on:active,
+.suit-osk.flat .suit-osk-key.setting.on:active {
+  background-color: #cbdefd;
+}
+.suit-osk-setting-box {
+  spacing: 0.4em;
+  padding: 0 0.5em;
+}
+.suit-osk-setting-title {
+  font-size: 0.72em;
+  font-weight: 600;
+}
+.suit-osk-setting-value {
+  font-size: 0.72em;
+  opacity: 0.7;
+}
+.suit-osk-key.setnav .suit-osk-label {
+  font-size: 0.5em;
+}
+.suit-osk-key.setnav.step .suit-osk-label {
+  font-size: 0.9em;
+}
+.suit-osk-key.setting.off .suit-osk-setting-title,
+.suit-osk-key.setting.off .suit-osk-setting-value,
+.suit-osk-key.setting.off .suit-osk-setting-icon {
   color: #5d6068;
 }
 

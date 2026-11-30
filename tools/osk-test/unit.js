@@ -1,10 +1,11 @@
-// Unit tests for assets/osk_extension/model.js, settings.js, pc.js, snippets.js, glide.js and typing.js.
+// Unit tests for assets/osk_extension/model.js, settings.js, panel.js, pc.js, snippets.js, glide.js and typing.js.
 // Run: gjs -m tools/osk-test/unit.js
 import GLib from 'gi://GLib';
 import * as M from '../../assets/osk_extension/model.js';
 import * as S from '../../assets/osk_extension/settings.js';
 import * as Glide from '../../assets/osk_extension/glide.js';
 import * as Pc from '../../assets/osk_extension/pc.js';
+import * as Panel from '../../assets/osk_extension/panel.js';
 import * as Snip from '../../assets/osk_extension/snippets.js';
 import * as Typing from '../../assets/osk_extension/typing.js';
 
@@ -196,6 +197,77 @@ eq('purpose email', M.basePageFor('email'), 'letters');
     eq('typing aid bad value', S.normalize({auto_caps: 1}).auto_caps, true);
     eq('no snippets by default', S.normalize({}).snippets, []);
     eq('snippets normalized', S.normalize({snippets: [{text: 'ls'}, 3]}).snippets, [{name: '', text: 'ls', enter: false}]);
+}
+
+// ---- settings panel (panel.js) ----
+{
+    const cfg = S.normalize({});
+    const items = Panel.settingsItems(cfg, {locked: false});
+    const by = id => items.find(i => i.id === id);
+    check('panel: every item has a title', items.every(i => i.title));
+    check('panel: sizes and choices show their value', items.filter(i => ['percent', 'style', 'cycle'].includes(i.kind)).every(i => i.value));
+    eq('panel: ids unique', new Set(items.map(i => i.id)).size, items.length);
+    check('panel: every flag is a real setting', items.filter(i => i.key).every(i => i.key in S.DEFAULTS));
+    eq('panel: keep open, then the docked sizes', items.slice(0, 3).map(i => i.id), ['lock', 'height', 'dock_width']);
+    eq('panel: floating sizes when floating', Panel.settingsItems(cfg, {floating: true}).slice(1, 3).map(i => i.id),
+        ['float_height', 'float_width']);
+    check('panel: no toolbar keys without minimal mode', !items.some(i => i.kind === 'action'));
+    eq('panel: minimal mode has the toolbar keys', Panel.settingsItems({...cfg, snippets: [{text: 'x'}]},
+        {minimal: true, snippets: true}).filter(i => i.kind === 'action').map(i => i.id), ['hide', 'float', 'tech', 'snippets']);
+    eq('panel: floating minimal: dock, no technician', Panel.settingsItems(cfg, {minimal: true, floating: true})
+        .filter(i => i.kind === 'action').map(i => [i.id, i.title]), [['hide', 'Hide'], ['float', 'Dock']]);
+    eq('panel: action', Panel.applySetting(cfg, {id: 'hide', kind: 'action'}), {action: 'hide'});
+    const dw = Panel.settingsItems({...cfg, dock_width: 95}).find(i => i.id === 'dock_width');
+    eq('docked width stops at 100', Panel.applySetting({...cfg, dock_width: 100}, dw, 'inc'), null);
+    eq('docked width +', Panel.applySetting({...cfg, dock_width: 95}, dw, 'inc'), {key: 'dock_width', value: 100});
+    check('docked width at 100 is the max', Panel.settingsItems(cfg).find(i => i.id === 'dock_width').max);
+    eq('docked width clamped', S.normalize({dock_width: 130}).dock_width, 100);
+    eq('floating height clamped', S.normalize({float_height: 20}).float_height, 60);
+    eq('minimal off by default', S.DEFAULTS.minimal, false);
+    const minimalPage = M.getPage('en', 'letters', 'normal', 2, {settingsKey: true});
+    check('minimal: settings key instead of the globe', minimalPage.rows.at(-1).keys.some(k => k.type === 'settings') &&
+        !minimalPage.rows.at(-1).keys.some(k => k.type === 'globe'));
+    check('minimal: settings key with one language too',
+        M.getPage('en', 'letters', 'normal', 1, {settingsKey: true}).rows.at(-1).keys.some(k => k.type === 'settings'));
+    check('not minimal: globe', M.getPage('en', 'letters', 'normal', 2, {}).rows.at(-1).keys.some(k => k.type === 'globe'));
+    const narrow = M.layoutPage(M.getPage('en', 'letters'), 1200, 240, {keysWidth: 600});
+    check('key width: keys centered in the narrower width', narrow.pageW <= 600 && Math.abs(narrow.pageX - (1200 - narrow.pageW) / 2) < 1);
+    const h = by('height');
+    eq('size reset from 135', Panel.applySetting({...cfg, height: 135}, h, 'tap'), {key: 'height', value: 100});
+    eq('size at 100: reset does nothing', Panel.applySetting(cfg, h, 'tap'), null);
+    eq('size +', Panel.applySetting(cfg, h, 'inc'), {key: 'height', value: 105});
+    eq('size − from 103 snaps to 100', Panel.applySetting({...cfg, height: 103}, h, 'dec'), {key: 'height', value: 100});
+    eq('size + from 103 snaps to 105', Panel.applySetting({...cfg, height: 103}, h, 'inc'), {key: 'height', value: 105});
+    eq('size − stops at 60', Panel.applySetting({...cfg, height: 60}, h, 'dec'), null);
+    eq('size + stops at 150', Panel.applySetting({...cfg, height: 150}, h, 'inc'), null);
+    check('size not at 100 is highlighted', Panel.settingsItems({...cfg, height: 90}).find(i => i.id === 'height').on);
+    eq('flag toggles', Panel.applySetting(cfg, by('glide')), {key: 'glide', value: false});
+    eq('key style toggles', Panel.applySetting(cfg, by('key_style')), {key: 'key_style', value: 'flat'});
+    eq('long press cycles', Panel.applySetting(cfg, by('long_press')), {key: 'long_press', value: 'long'});
+    eq('long press wraps', Panel.applySetting({...cfg, long_press: 'long'}, by('long_press')), {key: 'long_press', value: 'short'});
+    eq('lock toggles', Panel.applySetting(cfg, by('lock'), 'tap', {locked: true}), {lock: false});
+    eq('language off', Panel.applySetting(cfg, by('lang-en')), {key: 'layouts', value: ['de']});
+    const one = {...cfg, layouts: ['de']};
+    const deOnly = Panel.settingsItems(one).find(i => i.id === 'lang-de');
+    check('last language is off-limits', deOnly.off);
+    eq('last language stays', Panel.applySetting(one, deOnly), null);
+    eq('language on keeps order', Panel.applySetting(one, Panel.settingsItems(one).find(i => i.id === 'lang-en')),
+        {key: 'layouts', value: ['en', 'de']});
+    for (const [cols, rows] of [[2, 3], [3, 3], [4, 4], [3, 1]]) {
+        const pages = Panel.settingsPages(items, cols, rows, {suit: true});
+        const shown = pages.flatMap(p => p.rows.slice(0, -1).flatMap(r => r.keys))
+            .filter(k => k.type === 'setting' && k.act === 'tap').map(k => k.item.id);
+        eq(`panel ${cols}x${rows}: every item once`, shown, items.map(i => i.id));
+        check(`panel ${cols}x${rows}: nav row`, pages.every(p => p.rows.at(-1).keys[0].act === 'back' &&
+            p.rows.at(-1).keys.at(-1).act === 'suit'));
+        for (const p of pages) {
+            const g = M.layoutPage(p, 900, 300);
+            check(`panel ${cols}x${rows} lays out`, g.keys.every(k => k.w > 0 && k.h > 0));
+        }
+    }
+    check('no SUIT key without SUIT', !Panel.settingsPages(items, 3, 3).some(p => p.rows.at(-1).keys.some(k => k.act === 'suit')));
+    check('signature follows values', Panel.itemsSignature(items) !==
+        Panel.itemsSignature(Panel.settingsItems({...cfg, glide: false})));
 }
 
 // ---- snippets (snippets.js) ----
@@ -491,7 +563,7 @@ eq('purpose email', M.basePageFor('email'), 'letters');
     eq('mods clear', m.active(), []);
 }
 
-// ---- technician mode: shortcuts and touchpad (pc.js) ----
+// ---- technician mode: shortcuts (pc.js) ----
 {
     const S2 = Pc.SHORTCUTS;
     eq('shortcut priorities unique', [...new Set(S2.map(s => s.prio))].length, S2.length);
@@ -507,81 +579,6 @@ eq('purpose email', M.basePageFor('email'), 'letters');
     const gap = Pc.fitShortcuts(wide, 80 + 8 + 80, 8);
     eq('shortcuts: a narrow one takes the gap of a wide one', S2.filter((s, i) => gap[i]).map(s => s.prio).sort(), [1, 3]);
 
-    const pad = Pc.padPage();
-    eq('pad page is cached', Pc.padPage(), pad);
-    eq('pad page tech', [pad.name, pad.tech], ['pad', true]);
-    const weight = p => p.rows.reduce((a, r) => a + (r.h ?? 1), 0);
-    eq('pad page as high as the keys', weight(pad), weight(Pc.pcPage('us')));
-    eq('pad page keys', pad.rows.map(r => r.keys.map(k => k.name)),
-        [['PAD'], ['LEFTCTRL', 'LEFTSHIFT', 'LEFTALT', 'MOUSE_LEFT', 'MOUSE_RIGHT']]);
-    eq('pad buttons', pad.rows[1].keys.filter(k => k.mouse).map(k => k.mouse), [1, 3]);
-    eq('pad modifiers', pad.rows[1].keys.filter(k => k.mod).map(k => k.mod), ['ctrl', 'shift', 'alt']);
-    const pg = M.layoutPage(pad, 1900, 380);
-    check('pad spans the width', pg.keys[0].w > 1850, `${pg.keys[0].w}`);
-    check('pad above the buttons', pg.keys[0].y + pg.keys[0].h < pg.keys[1].y);
-    eq('pc page tech', Pc.pcPage('de').tech, true);
-
-    check('pad gain precise when slow', Pc.padGain(0.05) === 1);
-    check('pad gain grows', Pc.padGain(0.5) > 1.2 && Pc.padGain(0.5) < Pc.padGain(1.0));
-    check('pad gain capped', Math.abs(Pc.padGain(5) - 3.2) < 1e-9);
-
-    const G = () => new Pc.PadGestures(10);
-    let g2 = G();
-    g2.down('a', 100, 100, 0);
-    eq('pad tap', g2.up('a', 120), [{click: 1}]);
-    check('pad idle after a tap', !g2.active);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    eq('pad jitter', g2.move('a', 104, 103, 30), []);
-    eq('pad tap with jitter', g2.up('a', 90), [{click: 1}]);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    eq('pad held too long: no click', g2.up('a', 400), []);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    eq('pad slop', g2.move('a', 108, 100, 10), []);
-    eq('pad past the slop: no jump', g2.move('a', 112, 100, 20), []);
-    const mv = g2.move('a', 122, 100, 120);
-    check('pad moves', mv.length === 1 && mv[0].move[0] >= 10 && mv[0].move[1] === 0, JSON.stringify(mv));
-    eq('pad move: no click', g2.up('a', 150), []);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.move('a', 130, 100, 10);
-    const slow = g2.move('a', 132, 100, 110)[0].move[0];
-    g2.up('a', 120);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.move('a', 130, 100, 10);
-    const fast = g2.move('a', 160, 100, 20)[0].move[0];
-    check('pad accelerates', fast / 30 > slow / 2 + 0.5, `${slow / 2} ${fast / 30}`);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.down('b', 200, 100, 20);
-    g2.up('a', 100);
-    eq('pad two-finger tap', g2.up('b', 110), [{click: 3}]);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.down('b', 200, 100, 5);
-    g2.down('c', 300, 100, 10);
-    g2.up('a', 80); g2.up('b', 85);
-    eq('pad three-finger tap', g2.up('c', 90), [{click: 2}]);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.down('b', 200, 100, 0);
-    eq('pad scroll below the slop', g2.move('a', 100, 110, 16), []);
-    eq('pad scroll at the slop', g2.move('b', 200, 110, 16), []);
-    eq('pad scroll starts', g2.move('a', 100, 130, 32), [{scroll: [0, 20]}]);
-    eq('pad scrolls', g2.move('b', 200, 130, 32), [{scroll: [0, 10]}]);
-    eq('pad scroll: one finger up', g2.up('a', 40), []);
-    eq('pad scroll: the other moves nothing', g2.move('b', 260, 160, 48), []);
-    eq('pad scroll ends', g2.up('b', 60), [{scrollEnd: true}]);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    eq('pad cancelled: no click', g2.up('a', 50, true), []);
-    g2 = G();
-    g2.down('a', 100, 100, 0);
-    g2.reset();
-    eq('pad reset', [g2.active, g2.up('a', 10)], [false, []]);
 }
 
 // ---- typing aids (typing.js) ----

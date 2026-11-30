@@ -23,8 +23,6 @@ export class Emitter {
         this._device = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         this._held = new Set();
         this._heldCodes = new Set();
-        this._pointer = null;     // technician mode's touchpad (made on first use)
-        this._buttons = new Set();
         this._queue = [];         // text, deletions and keys waiting for the round before them
         this._roundId = 0;        // a round of text or deletion is under way
         this._keyId = 0;          // a key event is on its way
@@ -86,71 +84,9 @@ export class Emitter {
             this._notify(keyval, false);
         this._held.clear();
         this.releaseAllCodes();
-        this.releaseButtons();
         // Releases anything the devices still hold right away instead of at garbage collection
         this._device.run_dispose();
         this._device = null;
-        this._pointer?.run_dispose();
-        this._pointer = null;
-    }
-
-    // ---- the touchpad's pointer ---------------------------------------------------------------
-    _pointerDevice() {
-        if (!this._pointer && this._device) {
-            const seat = global.stage.context.get_backend().get_default_seat();
-            this._pointer = seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-        }
-        return this._pointer;
-    }
-
-    pointerMove(dx, dy) {
-        this._pointerDevice()?.notify_relative_motion(GLib.get_monotonic_time(), dx, dy);
-    }
-
-    // Mutter hides the cursor at every event of a finger on the screen (the touchpad's
-    // finger too) and shows it at pointer events: one after the finger's keeps it in sight
-    showPointer() {
-        this.pointerMove(0, 0);
-    }
-
-    // A finger on the screen takes the pointer's focus away from the window under it (and
-    // hides the cursor): without a motion first, a press or scroll would go nowhere
-    _wakePointer() {
-        const [x, y] = global.get_pointer();
-        this._pointerDevice()?.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
-    }
-
-    // button: 1 left, 2 middle, 3 right
-    button(button, pressed) {
-        if (pressed === this._buttons.has(button))
-            return;
-        if (pressed) {
-            this._buttons.add(button);
-            this._wakePointer();
-        } else {
-            this._buttons.delete(button);
-        }
-        this._pointerDevice()?.notify_button(GLib.get_monotonic_time(), button,
-            pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
-    }
-
-    click(button) {
-        this.button(button, true);
-        this.button(button, false);
-    }
-
-    releaseButtons() {
-        for (const b of [...this._buttons])
-            this.button(b, false);
-    }
-
-    // Smooth scrolling as from a touchpad (dx, dy in Clutter's scroll units); end: the fingers
-    // lifted (apps may scroll on with momentum)
-    scroll(dx, dy, end = false) {
-        const F = Clutter.ScrollFinishFlags;
-        this._wakePointer();
-        this._pointerDevice()?.notify_scroll_continuous(GLib.get_monotonic_time(), dx, dy,
-            Clutter.ScrollSource.FINGER, end ? F.HORIZONTAL | F.VERTICAL : F.NONE);
     }
 
     _notify(keyval, pressed) {

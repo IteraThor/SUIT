@@ -550,6 +550,45 @@ def mouse_with_always_on_setting(o):
         o.s.eval(f"{A11Y}.set_boolean('screen-keyboard-enabled', false); 1")
 
 
+def lock_button(o):
+    return tuple(round(v) for v in o.s.eval('''(() => { const b = Main.keyboard._keyboard._suit._lockButton;
+        const [x, y] = b.get_transformed_position(); const [w, h] = b.get_transformed_size(); return [x + w / 2, y + h / 2]; })()'''))
+
+
+@core.test
+def lock_keeps_open(o):
+    fresh_field(o)
+    o.s.tap(*lock_button(o))
+    expect(wait_for(lambda: o.s.eval(f'{EXT}._locked') is True, 1.0), 'lock did not come on')
+    try:
+        expect(o.s.eval('Main.keyboard._keyboard._suit._lockButton.checked'), 'lock key not shown as on')
+        # focus leaves the field (a tap on the wallpaper): stays
+        o.s.tap(1240, 60)
+        time.sleep(0.8)
+        expect(o.shown(), 'locked keyboard closed when the field lost the focus')
+        # a mouse in use: stays too
+        o.s.click(1240, 80)
+        time.sleep(0.6)
+        expect(o.shown(), 'locked keyboard closed when a mouse was used')
+        # still types into the field once it is focused again
+        focus_probe(o)
+        o.tap_field('text')
+        o.type('ok')
+        expect(o.text() == 'ok', f'typed {o.text()!r}')
+        # the hide key still closes it
+        o.s.tap(*hide_button(o))
+        expect(wait_for(lambda: not o.shown(), 1.0), 'hide key did not close the locked keyboard')
+        o.tap_field('text')
+        expect(wait_for(o.shown, 1.5), 'not shown')
+        expect(o.s.eval(f'{EXT}._locked') is True, 'lock not kept after hiding')
+        o.s.tap(*lock_button(o))
+        expect(wait_for(lambda: o.s.eval(f'{EXT}._locked') is False, 1.0), 'lock did not go off')
+        o.s.click(1240, 80)
+        expect(wait_for(lambda: not o.shown(), 1.5), 'unlocked keyboard stayed open on mouse use')
+    finally:
+        o.s.eval(f'{EXT}._context().locked = false; 1')
+
+
 @core.test
 def height_setting(o):
     fresh_field(o)
@@ -1291,6 +1330,152 @@ def gear_button(o):
         const [x, y] = b.get_transformed_position(); const [w, h] = b.get_transformed_size(); return [x + w / 2, y + h / 2]; })()'''))
 
 
+def setting_key(o, act, item=None):
+    """Centre of a settings panel key on the page shown now (None: not there)."""
+    return o.s.eval(f'''(() => {{ const s = Main.keyboard._keyboard._suit; const p = s._pages.get(s._currentPage);
+        const k = p?.keys.find(k => k.spec.type === 'setting' && k.spec.act === {json.dumps(act)} &&
+            ({json.dumps(item)} === null || k.spec.item?.id === {json.dumps(item)}));
+        if (!k) return null;
+        const [x, y] = k.actor.get_transformed_position(); const [w, h] = k.actor.get_transformed_size();
+        return [Math.round(x + w / 2), Math.round(y + h / 2)]; }})()''')
+
+
+def panel_page(o):
+    return o.s.eval('Main.keyboard._keyboard._suit._currentPage?.name ?? null')
+
+
+def find_setting(o, item, act='tap'):
+    """Turns the panel's pages until the item shows; its key's centre."""
+    for _ in range(4):
+        k = setting_key(o, act, item)
+        if k:
+            return k
+        nxt = o.s.eval('''(() => { const s = Main.keyboard._keyboard._suit; const p = s._pages.get(s._currentPage);
+            const k = p.keys.find(k => k.spec.act === 'page' && k.spec.dir === 1 && !k.spec.off);
+            if (!k) return null; const [x, y] = k.actor.get_transformed_position();
+            const [w, h] = k.actor.get_transformed_size(); return [Math.round(x + w / 2), Math.round(y + h / 2)]; })()''')
+        expect(nxt, f'setting {item} not in the panel')
+        o.s.tap(*nxt)
+        time.sleep(0.25)
+    raise AssertionError(f'setting {item} not found')
+
+
+def read_config():
+    with open(CONFIG) as f:
+        return json.load(f)
+
+
+@settings.test
+def settings_panel(o):
+    fresh_field(o)
+    o.s.tap(*gear_button(o))
+    expect(wait_for(lambda: panel_page(o) == 'settings', 1.0), f'panel did not open: {panel_page(o)}')
+    expect(o.s.eval(f'{SUIT}._settingsButton.checked'), 'gear key not shown as on')
+    shot(o, 'settings-panel', kb_area(o, 20))
+    # a size: +, then a tap on the value goes back to 100 %
+    o.s.tap(*setting_key(o, 'inc', 'height'))
+    expect(wait_for(lambda: read_config().get('height') == 105, 1.5), f'+ did not save: {read_config()}')
+    o.s.tap(*setting_key(o, 'inc', 'height'))
+    expect(wait_for(lambda: o.s.eval(f'{EXT}._config.height') == 110, 1.5), 'not applied')
+    expect(panel_page(o) == 'settings', 'panel closed after a change')
+    shot(o, 'settings-panel-110', kb_area(o, 20))
+    o.s.tap(*setting_key(o, 'tap', 'height'))
+    expect(wait_for(lambda: read_config().get('height') == 100, 1.5), f'reset did not save: {read_config()}')
+    # a switch, on another page maybe
+    o.s.tap(*find_setting(o, 'autocorrect'))
+    expect(wait_for(lambda: read_config().get('autocorrect') is False, 1.5), f'switch did not save: {read_config()}')
+    expect(o.s.eval(f'{EXT}._config.autocorrect') is False, 'switch not applied')
+    # the lock from the panel
+    o.clear_probe()
+    o.s.tap(*find_setting(o, 'lock'))
+    expect(wait_for(lambda: o.s.eval(f'{EXT}._locked') is True, 1.0), 'lock from the panel did not come on')
+    o.s.tap(*find_setting(o, 'lock'))
+    expect(wait_for(lambda: o.s.eval(f'{EXT}._locked') is False, 1.0), 'lock from the panel did not go off')
+    # back to the keys, typing works
+    o.s.tap(*setting_key(o, 'back'))
+    expect(wait_for(lambda: panel_page(o) == 'letters', 1.0), f'back: {panel_page(o)}')
+    o.type('ok')
+    expect(o.text() == 'ok', f'typed {o.text()!r}')
+    # hiding closes it: opens on the keys next time
+    o.s.tap(*gear_button(o))
+    expect(wait_for(lambda: panel_page(o) == 'settings', 1.0), 'panel did not open again')
+    hide_keyboard(o)
+    o.tap_field('text')
+    expect(wait_for(o.shown, 1.5), 'not shown')
+    expect(panel_page(o) == 'letters', f'reopened on {panel_page(o)}')
+
+
+@settings.test
+def minimal_mode(o):
+    fresh_field(o)
+    h0 = o.info()['H']
+    set_config(o, minimal=True)
+    try:
+        expect(wait_for(lambda: not o.s.eval(f'{SUIT}._toolbar.visible'), 1.0), 'top row still shown')
+        expect(o.info()['H'] < h0, f'not shorter without the top row: {h0} -> {o.info()["H"]}')
+        o.find('settings')
+        expect(not any(k['type'] == 'globe' for k in o.info()['keys']), 'globe key still there')
+        shot(o, 'settings-minimal', kb_area(o, 20))
+        o.type('min')
+        expect(o.text() == 'min', f'typed {o.text()!r}')
+        # the settings key opens the panel, with the toolbar's keys first
+        o.tap_key('settings')
+        expect(wait_for(lambda: panel_page(o) == 'settings', 1.0), 'settings key did not open the panel')
+        shot(o, 'settings-minimal-panel', kb_area(o, 20))
+        o.s.tap(*setting_key(o, 'tap', 'float'))
+        expect(wait_for(lambda: o.info()['floating'], 1.5), 'Float tile did not float')
+        time.sleep(0.6)
+        expect(not o.s.eval(f'{SUIT}._toolbar.visible'), 'floating has a top row')
+        shot(o, 'settings-minimal-floating', kb_area(o, 20))
+        # floating: the floating sizes
+        expect(setting_key(o, 'tap', 'float_height') or panel_page(o) != 'settings', 'no floating height')
+        if panel_page(o) != 'settings':
+            o.tap_key('settings')
+            expect(wait_for(lambda: panel_page(o) == 'settings', 1.0), 'panel did not open when floating')
+        expect(setting_key(o, 'tap', 'float_height'), 'no floating key height in the panel')
+        o.s.tap(*setting_key(o, 'tap', 'float'))  # Dock
+        expect(wait_for(lambda: not o.info()['floating'], 1.5), 'Dock tile did not dock')
+        time.sleep(0.6)
+        if panel_page(o) != 'settings':
+            o.tap_key('settings')
+        o.s.tap(*setting_key(o, 'tap', 'hide'))
+        expect(wait_for(lambda: not o.shown(), 1.0), 'Hide tile did not hide')
+    finally:
+        if o.info()['floating']:
+            o.s.eval(f'{SUIT}.setFloating(false); 1')
+            time.sleep(0.7)
+        set_config(o)
+    o.tap_field('text')
+    expect(wait_for(o.shown, 1.5), 'not shown')
+    expect(o.s.eval(f'{SUIT}._toolbar.visible'), 'top row not back after minimal mode')
+    o.find('globe')
+
+
+@settings.test
+def docked_key_size(o):
+    fresh_field(o)
+    span = lambda: (lambda ks: max(k['x'] + k['w'] for k in ks) - min(k['x'] for k in ks))(
+        [k for k in o.info()['keys'] if k['type'] == 'char'])
+    w0, h0 = span(), o.info()['H']
+    set_config(o, dock_width=70, height=80)
+    area = o.s.eval(f'{SUIT}._areaW')
+    expect(wait_for(lambda: area * 0.6 < span() <= area * 0.71, 1.5), f'keys {w0} -> {span()} of {area}, want 70 %')
+    expect(o.info()['H'] < h0, 'not lower at 80 %')
+    expect(o.info()['W'] == 1280, 'docked keyboard no longer spans the screen')
+    shot(o, 'settings-dock-70', kb_area(o, 20))
+    o.type('narrow')
+    expect(o.text() == 'narrow', f'typed {o.text()!r}')
+    # technician mode keeps the standard size
+    o.s.tap(*tech_button(o))
+    expect(wait_for(lambda: o.info()['tech'], 1.0), 'technician mode did not come on')
+    time.sleep(0.4)
+    pcs = [k for k in o.info()['keys'] if k['type'] == 'pc']
+    expect(max(k['x'] + k['w'] for k in pcs) - min(k['x'] for k in pcs) > 1180, 'technician keys narrowed')
+    o.s.tap(*tech_button(o))
+    expect(wait_for(lambda: not o.info()['tech'], 1.0), 'technician mode did not go off')
+    set_config(o)
+
+
 def hide_keyboard(o):
     if o.shown():
         o.s.tap(*hide_button(o))
@@ -1631,12 +1816,16 @@ def edge_swipe_setting(o):
 
 @settings.test
 def gear_key_opens_suit(o):
-    gear = 'Main.keyboard._keyboard._suit._settingsButton.visible'
+    def gear():
+        if panel_page(o) != 'settings':
+            o.s.tap(*gear_button(o))
+            expect(wait_for(lambda: panel_page(o) == 'settings', 1.0), 'panel did not open')
+        return setting_key(o, 'suit') is not None
     lookup = ("(() => imports.gi.Shell.AppSystem.get_default().lookup_app('de.iterathor.suit.gtk.desktop')"
               "?.get_app_info()?.get_filename() ?? null)()")
     focus = lambda: o.s.eval('global.display.focus_window?.get_title() ?? null')
     fresh_field(o)
-    expect(o.s.eval(gear) is False, 'gear key shown without SUIT installed')
+    expect(gear() is False, 'SUIT key shown without SUIT installed')
     # A stand-in with SUIT's app id and its open-page action (fake-suit.py)
     apps = os.path.join(nested.WORK, 'home', '.local', 'share', 'applications')
     desktop = os.path.join(apps, 'de.iterathor.suit.gtk.desktop')
@@ -1651,9 +1840,9 @@ def gear_key_opens_suit(o):
         hide_keyboard(o)
         o.tap_field('text')
         expect(wait_for(o.shown, 1.5), 'not shown')
-        expect(o.s.eval(gear) is True, 'no gear key with SUIT installed')
+        expect(gear() is True, 'no SUIT key with SUIT installed')
         shot(o, 'settings-gear-key', kb_area(o, 20))
-        o.s.tap(*gear_button(o))
+        o.s.tap(*setting_key(o, 'suit'))
         expect(wait_for(lambda: not o.shown(), 1.0), 'keyboard still open after the gear key')
         expect(wait_for(lambda: events() == ['started keyboard'], 8.0), f'start: {events()}')
         expect(wait_for(lambda: focus() == 'fake-suit', 3.0), f'focus after the start: {focus()}')
@@ -1663,7 +1852,8 @@ def gear_key_opens_suit(o):
         expect(wait_for(lambda: focus() == 'osk-probe', 2.0), 'probe did not get the focus back')
         o.tap_field('text')
         expect(wait_for(o.shown, 1.5), 'not shown')
-        o.s.tap(*gear_button(o))
+        expect(gear() is True, 'no SUIT key')
+        o.s.tap(*setting_key(o, 'suit'))
         expect(wait_for(lambda: events() == ['started keyboard', 'open-page keyboard'], 4.0), f'running: {events()}')
         expect(wait_for(lambda: focus() == 'fake-suit', 3.0), f'SUIT not brought to the front: focus {focus()}')
         notices = o.s.eval('Main.messageTray.getSources().map(s => s.title)')
@@ -1678,7 +1868,7 @@ def gear_key_opens_suit(o):
     time.sleep(0.5)
     o.tap_field('text')
     expect(wait_for(o.shown, 1.5), 'not shown')
-    expect(o.s.eval(gear) is False, 'gear key stayed after SUIT was removed')
+    expect(gear() is False, 'SUIT key stayed after SUIT was removed')
 
 # =========================================================================== technician mode
 ISM = 'Main.panel.statusArea.keyboard._inputSourceManager'
@@ -2021,10 +2211,6 @@ def chip(o, label):
     return at
 
 
-def pointer_log(o):
-    return o.probe_state().get('pointer', [])
-
-
 @tech.test
 def tech_shortcut_chips(o):
     tech_field(o)
@@ -2063,52 +2249,6 @@ def tech_no_typing_aids(o):
         pc(o, n)
     expect(o.text() == 'i teh ', f'technician mode changed the text: {o.text()!r}')
     expect(not o.glide()['strip'], 'word strip in technician mode')
-
-
-@tech.test
-def tech_touchpad(o):
-    tech_field(o)
-    o.s.tap(*center_of(o, f'{SUIT}._padButton'))
-    expect(wait_for(lambda: o.info()['page'] == 'pad', 1.0), 'no touchpad')
-    settled(o)
-    shot(o, 'tech-touchpad')
-    pad = o.find('pc:PAD')
-    cx, cy = round(pad['cx']), round(pad['cy'])
-    fx, fy = o.field_point('text')
-    o.s.eval(f'oskTest.pointerTo({fx - 200}, {fy}); 1')
-    time.sleep(0.2)
-    x0 = o.s.eval('global.get_pointer()[0]')
-    o.s.drag(cx - 120, cy, cx + 120, cy, 400, 20)
-    time.sleep(0.7)
-    x1 = o.s.eval('global.get_pointer()[0]')
-    expect(o.s.eval('global.backend.get_cursor_tracker().get_pointer_visible()'),
-           'the cursor stayed hidden after moving it with the touchpad')
-    expect(x1 > x0 + 60, f'the pointer did not follow the finger: {x0} -> {x1}')
-    expect(o.shown() and o.info()['page'] == 'pad', 'touchpad gone after moving the pointer')
-    # a tap clicks where the pointer is; the right button key clicks right
-    o.s.eval(f'oskTest.pointerTo({fx}, {fy}); 1')
-    time.sleep(0.2)
-    o.clear_probe()
-    o.s.tap(cx, cy)
-    expect(wait_for(lambda: any(e[0] == 'press' and e[1] == 1 for e in pointer_log(o)), 1.5),
-           f'a tap on the pad did not click: {pointer_log(o)}')
-    pc(o, 'MOUSE_RIGHT')
-    expect(wait_for(lambda: any(e[0] == 'press' and e[1] == 3 for e in pointer_log(o)), 1.5),
-           f'no right click: {pointer_log(o)}')
-    o.s.eval('oskTest.key(Clutter.KEY_Escape); 1')   # the entry's context menu
-    time.sleep(0.3)
-    # two fingers scroll
-    steps = [[0, 'down', cx - 60, cy + 30, 0], [10, 'down', cx + 60, cy + 30, 1]]
-    for i in range(1, 16):
-        steps += [[20, 'move', cx - 60, cy + 30 - 6 * i, 0], [0, 'move', cx + 60, cy + 30 - 6 * i, 1]]
-    steps += [[30, 'up', 0, 0, 0], [0, 'up', 0, 0, 1]]
-    o.s.gesture(steps)
-    expect(wait_for(lambda: any(e[0] == 'scroll' for e in pointer_log(o)), 2.0), f'two fingers did not scroll: {pointer_log(o)}')
-    expect(o.s.eval(HELD) == [], f'codes still down: {o.s.eval(HELD)}')
-    # back to the keys
-    o.s.tap(*center_of(o, f'{SUIT}._padButton'))
-    expect(wait_for(lambda: o.info()['page'] == 'pc', 1.0), 'the PC keys did not come back')
-    focus_probe(o)
 
 
 SUITES = {s.name: s for s in (core, monitors, lock, chromium, apps, cycles, glide, aids, settings, tech)}

@@ -446,6 +446,14 @@ pub const OSK_SNIPPETS_MAX: usize = 50;
 pub const OSK_SNIPPET_NAME_MAX: usize = 40;
 pub const OSK_SNIPPET_TEXT_MAX: usize = 1000;
 
+/// A size setting's range in percent (the docked width only shrinks: the keys are centered)
+pub fn osk_percent_range(key: &str) -> (i64, i64) {
+    match key {
+        "dock_width" => (OSK_PERCENT_MIN, 100),
+        _ => (OSK_PERCENT_MIN, OSK_PERCENT_MAX),
+    }
+}
+
 pub fn osk_defaults() -> Value {
     json!({
         "number_row": false,
@@ -454,7 +462,10 @@ pub fn osk_defaults() -> Value {
         "technician": true,
         "layouts": ["en", "de"],
         "height": 100,
+        "dock_width": 100,
+        "float_height": 100,
         "float_width": 100,
+        "minimal": false,
         "lift_window": true,
         "monitor": "",
         "edge_swipe": true,
@@ -498,9 +509,10 @@ pub fn normalize_osk_settings(raw: &Value) -> Value {
     for (k, d) in cfg.as_object_mut().unwrap().iter_mut() {
         let Some(v) = r.get(k) else { continue };
         let ok = match k.as_str() {
-            "height" | "float_width" => {
+            "height" | "dock_width" | "float_height" | "float_width" => {
                 if let Some(n) = v.as_f64().filter(|n| n.is_finite()) {
-                    *d = json!((n.round() as i64).clamp(OSK_PERCENT_MIN, OSK_PERCENT_MAX));
+                    let (lo, hi) = osk_percent_range(k);
+                    *d = json!((n.round() as i64).clamp(lo, hi));
                 }
                 false
             }

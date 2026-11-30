@@ -15,8 +15,12 @@ export const DEFAULTS = Object.freeze({
     technician: true,        // toolbar key for technician mode (a full PC keyboard, docked)
     layouts: ['en', 'de'],   // languages the globe key switches between
     // Size and placement
-    height: 100,             // percent of the standard row height, 60-150
-    float_width: 100,        // percent of the standard floating width, 60-150
+    height: 100,             // docked: percent of the standard key height, 60-150
+    dock_width: 100,         // docked: percent of the keys' standard width, 60-100 (centered)
+    float_height: 100,       // floating: percent of the standard key height, 60-150
+    float_width: 100,        // floating: percent of the standard width, 60-150
+    minimal: false,          // no top row: a settings key instead of the globe, the toolbar's keys
+                             // in the settings panel (technician mode keeps its row)
     lift_window: true,       // slide the focused window up out of the keyboard's way
     monitor: '',             // connector of the screen it always opens on; '' = the touched one
     edge_swipe: true,        // a swipe up from the bottom edge opens it
@@ -34,10 +38,15 @@ export const DEFAULTS = Object.freeze({
     snippets: [],            // [{name, text, enter}] (snippets.js)
 });
 
+// The sizes' ranges in percent (technician mode always uses 100)
+export const PERCENT_RANGES = Object.freeze({
+    height: [60, 150], dock_width: [60, 100], float_height: [60, 150], float_width: [60, 150],
+});
+
 const LAYOUT_IDS = ['en', 'de'];
 const bool = (v, d) => (typeof v === 'boolean' ? v : d);
-const percent = (v, d) => (typeof v === 'number' && Number.isFinite(v)
-    ? Math.round(Math.min(150, Math.max(60, v))) : d);
+const percent = (v, d, [lo, hi]) => (typeof v === 'number' && Number.isFinite(v)
+    ? Math.round(Math.min(hi, Math.max(lo, v))) : d);
 const choice = (v, options, d) => (options.includes(v) ? v : d);
 
 // The full settings from whatever the file held (null, garbage or a partial object)
@@ -53,8 +62,11 @@ export function normalize(raw) {
         key_style: choice(r.key_style, ['tiles', 'flat'], d.key_style),
         technician: bool(r.technician, d.technician),
         layouts,
-        height: percent(r.height, d.height),
-        float_width: percent(r.float_width, d.float_width),
+        height: percent(r.height, d.height, PERCENT_RANGES.height),
+        dock_width: percent(r.dock_width, d.dock_width, PERCENT_RANGES.dock_width),
+        float_height: percent(r.float_height, d.float_height, PERCENT_RANGES.float_height),
+        float_width: percent(r.float_width, d.float_width, PERCENT_RANGES.float_width),
+        minimal: bool(r.minimal, d.minimal),
         lift_window: bool(r.lift_window, d.lift_window),
         monitor: typeof r.monitor === 'string' && r.monitor.length < 64 ? r.monitor : d.monitor,
         edge_swipe: bool(r.edge_swipe, d.edge_swipe),
