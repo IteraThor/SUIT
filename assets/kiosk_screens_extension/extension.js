@@ -1,10 +1,12 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Clutter from 'gi://Clutter';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import { QuickToggle, SystemIndicator } from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import { QuickSettingsItem, SystemIndicator } from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 const LOG_PREFIX = '[SUIT Kiosk Screens]';
 
@@ -19,6 +21,8 @@ const RELOAD_DELAY_MS = 120;
 // a new window is placed once shown, or after this at the latest
 const SHOW_TIMEOUT_MS = 1500;
 const SCENES_ICON = 'video-display-symbolic';
+// scene buttons per row in the scenes card
+const SCENES_PER_ROW = 3;
 
 // Windows the guard places; menus, tooltips and the like stay with their parent
 const PLACED_TYPES = [
@@ -351,12 +355,54 @@ class WindowGuard {
     }
 }
 
-/* One button per scene in quick settings (the power menu), next to SUIT's Autodarts and AutoGlow buttons:
-   the scene shown now is lit, a tap shows another. */
-const SceneToggle = GObject.registerClass(
-class SceneToggle extends QuickToggle {
-    _init(name, subtitle) {
-        super._init({ title: name, subtitle, iconName: SCENES_ICON, toggleMode: false });
+/* The scenes in quick settings (the power menu): one wide card under SUIT's Autodarts and AutoGlow buttons,
+   with a numbered button per scene like a segmented switch. The scene shown now is lit, a tap shows another.
+   A card, not round toggles, so it never looks like the buttons that open a page. */
+const ScenesCard = GObject.registerClass(
+class ScenesCard extends QuickSettingsItem {
+    _init(title) {
+        // the card itself takes no clicks: its scene buttons do
+        super._init({ style_class: 'suit-scenes-card', reactive: false, can_focus: false, x_expand: true });
+        const box = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, x_expand: true, style_class: 'suit-scenes-box' });
+        const head = new St.BoxLayout({ style_class: 'suit-scenes-head', x_expand: true });
+        head.add_child(new St.Icon({ icon_name: SCENES_ICON, style_class: 'suit-scenes-head-icon' }));
+        head.add_child(new St.Label({ text: title, style_class: 'suit-scenes-title', y_align: Clutter.ActorAlign.CENTER, x_expand: true }));
+        box.add_child(head);
+        this._rows = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, x_expand: true, style_class: 'suit-scenes-rows' });
+        box.add_child(this._rows);
+        this.set_child(box);
+        this.buttons = [];
+    }
+
+    setScenes(names, onPick) {
+        this._rows.destroy_all_children();
+        this.buttons = [];
+        let row = null;
+        names.forEach((name, i) => {
+            if (i % SCENES_PER_ROW === 0) {
+                row = new St.BoxLayout({ x_expand: true, style_class: 'suit-scenes-row' });
+                this._rows.add_child(row);
+            }
+            const content = new St.BoxLayout({ x_align: Clutter.ActorAlign.CENTER, style_class: 'suit-scene-content' });
+            content.add_child(new St.Label({ text: `${i + 1}`, style_class: 'suit-scene-number', y_align: Clutter.ActorAlign.CENTER }));
+            const label = new St.Label({ text: name, style_class: 'suit-scene-name', y_align: Clutter.ActorAlign.CENTER });
+            content.add_child(label);
+            const button = new St.Button({ style_class: 'suit-scene-button', x_expand: true, can_focus: true, toggle_mode: false, child: content });
+            button.label_actor = label;
+            button.sceneName = name;
+            button.connect('clicked', () => onPick(name));
+            row.add_child(button);
+            this.buttons.push(button);
+        });
+    }
+
+    setShown(name) {
+        for (const b of this.buttons) {
+            if (b.sceneName === name)
+                b.add_style_pseudo_class('checked');
+            else
+                b.remove_style_pseudo_class('checked');
+        }
     }
 });
 
@@ -364,6 +410,7 @@ class ScenesMenu {
     constructor(state) {
         this._state = state;
         this._indicator = null;
+        this._card = null;
         this._qs = null;
         this._shown = '';
         this._cancelWait = whenQuickSettingsReady(qs => this._add(qs));
@@ -379,41 +426,43 @@ class ScenesMenu {
         this._state.listen(cfg => this._sync(cfg));
     }
 
+    _pick(name) {
+        this._qs.menu.close();
+        if (this._state.cfg.scene === name)
+            return;
+        this._state.patch({ scene: name });
+        this._state.runSuit(['scene', name]);
+    }
+
     _sync(cfg) {
         if (!this._indicator)
             return;
         const scenes = (cfg.screens ?? []).length > 0 ? (cfg.scenes ?? []).map(s => s.name) : [];
-        const subtitle = cfg.labels?.scene ?? 'Scene';
+        const title = cfg.labels?.scenes ?? 'Scenes';
         // rebuilt only when the list changes; the lit one follows the config
-        const key = JSON.stringify([scenes, subtitle]);
+        const key = JSON.stringify([scenes, title]);
         if (key !== this._shown) {
             this._shown = key;
-            const items = this._indicator.quickSettingsItems;
-            items.forEach(item => item.destroy());
-            items.length = 0;
-            for (const name of scenes) {
-                const toggle = new SceneToggle(name, subtitle);
-                toggle.connect('clicked', () => {
-                    this._qs.menu.close();
-                    if (this._state.cfg.scene === name)
-                        return;
-                    this._state.patch({ scene: name });
-                    this._state.runSuit(['scene', name]);
-                });
-                items.push(toggle);
-                // where GNOME puts external tiles: after SUIT's Autodarts and AutoGlow buttons
-                this._qs.menu.insertItemBefore(toggle, this._qs._backgroundApps?.quickSettingsItems?.at(-1) ?? null, 1);
+            this._card?.destroy();
+            this._card = null;
+            this._indicator.quickSettingsItems.length = 0;
+            if (scenes.length > 0) {
+                this._card = new ScenesCard(title);
+                this._card.setScenes(scenes, name => this._pick(name));
+                this._indicator.quickSettingsItems.push(this._card);
+                // where GNOME puts external tiles, the full width: after SUIT's Autodarts and AutoGlow buttons
+                this._qs.menu.insertItemBefore(this._card, this._qs._backgroundApps?.quickSettingsItems?.at(-1) ?? null, 2);
             }
         }
-        for (const toggle of this._indicator.quickSettingsItems)
-            toggle.checked = toggle.title === cfg.scene;
+        this._card?.setShown(cfg.scene);
     }
 
     destroy() {
         this._cancelWait();
         if (!this._indicator)
             return;
-        this._indicator.quickSettingsItems.forEach(item => item.destroy());
+        this._card?.destroy();
+        this._card = null;
         this._indicator.destroy();
         this._indicator = null;
     }

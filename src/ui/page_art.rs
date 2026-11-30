@@ -22,10 +22,10 @@ pub enum Art {
 impl Art {
     pub fn of(url: &str) -> Art {
         match ks::page_label(url).as_str() {
-            "Autodarts board" => Art::Board,
-            "Autodarts" => Art::Autodarts,
-            "AutoGlow Studio" => Art::Studio,
-            "AutoGlow Dashboard" => Art::Dash,
+            "AD Follow Board" => Art::Board,
+            "Play Autodarts" => Art::Autodarts,
+            "AG Studio" => Art::Studio,
+            "AG Dashboard" => Art::Dash,
             "AutoGlow" => Art::AutoGlow,
             _ => Art::Web,
         }
@@ -232,5 +232,49 @@ pub fn chip(art: Art, w: i32, h: i32) -> gtk::DrawingArea {
     a.set_content_height(h);
     a.set_valign(gtk::Align::Center);
     a.set_draw_func(move |_, cr, aw, ah| draw(cr, art, None, 0.0, 0.0, aw as f64, ah as f64, 5.0));
+    a
+}
+
+/// A dartboard in a ring of LEDs, `size` square: glowing orange while `lit`, dark otherwise. The AutoGlow 2 page
+/// shows it; call queue_draw after changing `lit`.
+pub fn glow_board(size: i32, lit: std::rc::Rc<std::cell::Cell<bool>>) -> gtk::DrawingArea {
+    let a = gtk::DrawingArea::new();
+    a.set_content_width(size);
+    a.set_content_height(size);
+    a.set_valign(gtk::Align::Center);
+    a.set_draw_func(move |_, cr, aw, ah| {
+        let (cx, cy) = (aw as f64 / 2.0, ah as f64 / 2.0);
+        let r = cx.min(cy) * 0.8;
+        if lit.get() {
+            // a soft glow: wide faint strokes under narrower ones
+            for i in 0..8 {
+                cr.set_source_rgba(1.0, 0.6, 0.24, 0.07);
+                cr.set_line_width(34.0 - i as f64 * 4.0);
+                cr.arc(cx, cy, r, 0.0, 2.0 * PI);
+                let _ = cr.stroke();
+            }
+        }
+        for i in 0..48 {
+            let t = i as f64 / 48.0 * 2.0 * PI;
+            if lit.get() { rgb(cr, 0xffe2bd) } else { rgb(cr, 0x4a4a50) }
+            cr.arc(cx + r * t.cos(), cy + r * t.sin(), 2.2, 0.0, 2.0 * PI);
+            let _ = cr.fill();
+        }
+        rgb(cr, 0x0b0b0d);
+        cr.arc(cx, cy, r * 0.9, 0.0, 2.0 * PI);
+        let _ = cr.fill();
+        dartboard(cr, cx, cy, r * 0.8);
+    });
+    a
+}
+
+/// Just a dartboard, `size` square.
+pub fn board(size: i32) -> gtk::DrawingArea {
+    let a = gtk::DrawingArea::new();
+    a.set_content_width(size);
+    a.set_content_height(size);
+    a.set_halign(gtk::Align::Center);
+    a.set_valign(gtk::Align::Center);
+    a.set_draw_func(|_, cr, w, h| dartboard(cr, w as f64 / 2.0, h as f64 / 2.0, w.min(h) as f64 / 2.0));
     a
 }

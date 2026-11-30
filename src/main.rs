@@ -16,6 +16,8 @@
 //!   suit kiosk-screens signin                    log in once in a browser window; the kiosk screens get it
 //!   suit wireless-screen --watch                 mirror or extend a plugged-in monitor onto the tablet screen
 //!   suit wireless-screen --remove                undo the Wireless Screen setup (also --status, --help)
+//!   suit autoglow                                list AutoGlow 2 and older copies (and the services that run them)
+//!   suit autoglow install|update                 install or update AutoGlow 2 in ~/Autoglow-2, taking out older copies
 //!   suit install-extensions                      pre-install the SUIT GNOME Shell extensions
 //!   suit create-launcher                         write the desktop launchers
 //!   suit exposure-lock                           remove a leftover suit-exposure-lock.service
@@ -50,6 +52,10 @@ fn main() {
             core::logger::setup_logging(None);
             std::process::exit(wireless_cli(rest));
         }
+        "autoglow" => {
+            core::logger::setup_console_logging();
+            std::process::exit(autoglow_cli(rest));
+        }
         "install-extensions" => {
             core::logger::setup_logging(None);
             let _ = core::desktop::install_suit_extensions();
@@ -75,6 +81,31 @@ fn main() {
     }
 }
 
+fn autoglow_cli(args: &[String]) -> i32 {
+    use core::autoglow as ag;
+    let (ok, msg) = match args.first().map(String::as_str) {
+        None => {
+            let s = ag::get_status();
+            match &s.install_dir {
+                Some(d) => println!("AutoGlow 2 {} in {} (running: {})", s.version, d.display(), s.running),
+                None => println!("AutoGlow 2 is not installed"),
+            }
+            for o in &s.old_installs {
+                println!("Older copy: {} {} services={:?} active={} stays={}", o.path.display(), o.version, o.units, o.active, o.keep);
+            }
+            return 0;
+        }
+        Some("install") => ag::install(),
+        Some("update") => ag::update(),
+        _ => {
+            eprintln!("usage: suit autoglow [install|update]");
+            return 2;
+        }
+    };
+    println!("{}", msg);
+    i32::from(!ok)
+}
+
 fn display_cli(args: &[String]) -> i32 {
     use core::display as d;
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -94,7 +125,7 @@ fn display_cli(args: &[String]) -> i32 {
             0
         }
         // the login autostart of older SUIT versions
-        ["--apply-boot"] => i32::from(!d::migrate_legacy()),
+        ["--apply-boot"] => i32::from(!d::migrate_legacy(true)),
         ["--tie", id, target] => {
             let mons = d::get_current_mutter_state(1).map(|s| s.monitors).unwrap_or_default();
             let mon = mons.iter().find(|m| m.connector == *target);
@@ -105,7 +136,7 @@ fn display_cli(args: &[String]) -> i32 {
             i32::from(!d::map_touchscreen(id, mon))
         }
         ["--rotate", c, r] => match r.parse::<u32>() {
-            Ok(r @ 0..=3) => match d::rotate(c, r) {
+            Ok(r @ 0..=3) => match d::rotate(c, r, None) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("{}", e);
@@ -117,7 +148,7 @@ fn display_cli(args: &[String]) -> i32 {
                 2
             }
         },
-        ["--primary", c] => match d::set_primary(c) {
+        ["--primary", c] => match d::set_primary(c, None) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("{}", e);
@@ -184,7 +215,7 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
             Some(id) => ks::set_scene_page(&ks::load().scene, &id, url).map_or_else(fail, |_| 0),
             None => fail(format!("{} is not a kiosk screen", c)),
         },
-        ["main", c] => ks::set_main(c).map_or_else(fail, |_| 0),
+        ["main", c] => ks::set_main(c, None).map_or_else(fail, |_| 0),
         ["signin"] => {
             println!("Log in in the browser window, then close it.");
             ks::sign_in().map_or_else(fail, |_| 0)

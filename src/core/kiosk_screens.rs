@@ -9,16 +9,21 @@
 //! extension in it keeps a port to `suit kiosk-host` open, which opens the page this file asks for.
 use super::display::{self, MutterState, PhysMonitor};
 use super::i18n::tr;
-use super::util::{home, read_json, self_exe, write_atomic, write_file};
+use super::util::{home, project_dir, read_json, self_exe, write_atomic, write_file};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_URL: &str = "https://play.autodarts.com/";
-/// AutoGlow's live studio view (made for a screen) and its dashboard: suggested pages for a kiosk screen.
-pub const AUTOGLOW_STUDIO_URL: &str = "http://autoglow.local:8080/studio/live";
-pub const AUTOGLOW_DASHBOARD_URL: &str = "http://autoglow.local:8080/dashboard";
+/// AutoGlow's live studio view and its live tournament dashboard (both made for a screen): suggested pages
+/// for a kiosk screen.
+/// localhost, not autoglow.local: AutoGlow runs on this PC, and its own mDNS name does not resolve here
+/// (and is autoglow-<hostname>.local when another board took the name).
+pub const AUTOGLOW_STUDIO_URL: &str = "http://localhost:8080/studio/live";
+pub const AUTOGLOW_DASHBOARD_URL: &str = "http://localhost:8080/tournament/live";
+/// The AutoGlow address older SUIT versions saved for kiosk pages.
+const OLD_AUTOGLOW_HOST: &str = "http://autoglow.local:8080";
 /// The follow page of an Autodarts board: its live match, for a screen to watch.
 pub fn board_follow_url(board_id: &str) -> Option<String> {
     let id = board_id.trim();
@@ -31,6 +36,22 @@ pub fn board_follow_url(board_id: &str) -> Option<String> {
 pub fn suggested() -> Vec<String> {
     let board = board_follow_url(&super::autodarts::read_stored_auth(None).0);
     [Some(DEFAULT_URL.to_string()), board, Some(AUTOGLOW_STUDIO_URL.into()), Some(AUTOGLOW_DASHBOARD_URL.into())].into_iter().flatten().collect()
+}
+/// The window class (Wayland app id) of the kiosk pages, and the hidden app GNOME files them under.
+pub const KIOSK_APP_CLASS: &str = "suit-kiosk";
+fn kiosk_app_file() -> PathBuf {
+    home().join(".local/share/applications").join(format!("{}.desktop", KIOSK_APP_CLASS))
+}
+/// A hidden app for the kiosk pages: GNOME shows them as "SUIT Kiosk", apart from Chromium, and SUIT's
+/// dock leaves hidden apps out.
+fn write_kiosk_app() {
+    let icon = project_dir().join("assets/icons/suit-kiosk.svg");
+    let text = format!("[Desktop Entry]\nType=Application\nName=SUIT Kiosk\nIcon={}\nExec=true\nNoDisplay=true\nStartupWMClass={}\n", icon.display(), KIOSK_APP_CLASS);
+    let path = kiosk_app_file();
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(&text) {
+        let _ = std::fs::create_dir_all(path.parent().unwrap());
+        let _ = write_file(&path, &text);
+    }
 }
 /// The scene the first kiosk screen starts.
 pub const FIRST_SCENE: &str = "Autodarts";
@@ -126,16 +147,16 @@ pub fn page_label(url: &str) -> String {
     if host.ends_with("autodarts.com") || host.ends_with("autodarts.io") {
         let path = rest[host.len()..].trim_end_matches('/');
         if path.starts_with("/boards/") && path.ends_with("/follow") {
-            "Autodarts board".into()
+            "AD Follow Board".into()
         } else {
-            "Autodarts".into()
+            "Play Autodarts".into()
         }
-    } else if host.starts_with("autoglow") {
+    } else if host.starts_with("autoglow") || host == "localhost:8080" || host == "127.0.0.1:8080" {
         let path = rest[host.len()..].trim_start_matches('/');
         if path.starts_with("studio") {
-            "AutoGlow Studio".into()
-        } else if path.starts_with("dashboard") {
-            "AutoGlow Dashboard".into()
+            "AG Studio".into()
+        } else if path.starts_with("dashboard") || path.starts_with("tournament") {
+            "AG Dashboard".into()
         } else {
             "AutoGlow".into()
         }
@@ -333,12 +354,18 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 pub fn load() -> Config {
-    read_json(config_path()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    read_json(config_path())
+        .and_then(|v| {
+            // older suggestions: autoglow.local (does not resolve here) and AutoGlow's settings dashboard
+            let text = v.to_string().replace(OLD_AUTOGLOW_HOST, "http://localhost:8080").replace("\"http://localhost:8080/dashboard\"", &format!("\"{}\"", AUTOGLOW_DASHBOARD_URL));
+            serde_json::from_str(&text).ok()
+        })
+        .unwrap_or_default()
 }
 
 pub fn save(cfg: &mut Config) -> bool {
     cfg.suit = self_exe().display().to_string();
-    cfg.labels = [("scene", "Scene")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect();
+    cfg.labels = [("scene", "Scene"), ("scenes", "Scenes")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect();
     let text = serde_json::to_string_pretty(cfg).unwrap_or_default() + "\n";
     match write_atomic(config_path(), text.as_bytes()) {
         Ok(_) => true,
@@ -436,6 +463,9 @@ pub fn launch(s: &Screen, url: &str) -> bool {
     let mut args: Vec<String> = vec![browser];
     args.extend(super::kiosk::base_kiosk_flags());
     args.push("--no-first-run".into());
+    // its own app, not Chromium: else GNOME groups it with Chromium and a tap on Chromium in the dock
+    // brings up this kiosk page instead of opening a browser on the main screen
+    args.push(format!("--class={}", KIOSK_APP_CLASS));
     args.push(format!("--user-data-dir={}", profile.display()));
     // the main screen's kiosk also gets the In-Page Controls (power, exit kiosk), as it is the one you touch
     let controls = super::kiosk::get_extension_path();
@@ -599,6 +629,7 @@ pub fn start() -> usize {
     if cfg.screens.is_empty() {
         return 0;
     }
+    write_kiosk_app();
     let st = display::get_current_mutter_state(10);
     if let Some(st) = &st {
         if cfg.resolve(&st.monitors) {
@@ -754,9 +785,10 @@ pub fn delete_scene(name: &str) -> bool {
     true
 }
 
-/// Make `connector` the main screen (GNOME's primary display, where apps and dialogs open).
-pub fn set_main(connector: &str) -> Result<(), String> {
-    display::set_primary(connector)
+/// Make `connector` the main screen (GNOME's primary display, where apps and dialogs open). GNOME asks to keep
+/// it on `ask_on`, the screen the user is at.
+pub fn set_main(connector: &str, ask_on: Option<&str>) -> Result<(), String> {
+    display::set_primary(connector, ask_on)
 }
 
 /// Sound is a start flag: the browser restarts.

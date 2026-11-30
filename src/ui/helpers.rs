@@ -132,13 +132,6 @@ pub fn group(title: &str, description: &str) -> adw::PreferencesGroup {
     g
 }
 
-pub fn status_pill(text: &str, css: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
-    l.add_css_class(css);
-    l.set_valign(gtk::Align::Center);
-    l
-}
-
 pub const PILL_CLASSES: [&str; 6] =
     ["status-pill-running", "status-pill-stopped", "status-pill-checking", "status-pill-pending", "status-pill-new", "status-pill-update"];
 
@@ -343,6 +336,178 @@ pub fn top_clamp(child: &impl IsA<gtk::Widget>) -> adw::Clamp {
     let c = adw::Clamp::builder().maximum_size(PAGE_MAX_WIDTH).tightening_threshold(PAGE_TIGHTEN_AT).margin_top(12).margin_start(16).margin_end(16).build();
     c.set_child(Some(child));
     c
+}
+
+// ---- Kiosk-style building blocks (the ks-* classes in style_gtk.css), shared by Kiosk Mode, AutoGlow 2,
+// System Utilities, In-Page Controls and Display Rotation ----
+
+/// A ⋮ button with a menu of (label, action) items. Also returns each item's button, to hide it or to mark it
+/// with the "destructive" class.
+pub fn more_menu(items: Vec<(String, Box<dyn Fn()>)>) -> (gtk::MenuButton, Vec<gtk::Button>) {
+    let btn = gtk::MenuButton::new();
+    btn.set_icon_name("view-more-symbolic");
+    btn.add_css_class("flat");
+    btn.add_css_class("circular");
+    btn.set_valign(gtk::Align::Center);
+    btn.set_tooltip_text(Some(&tr("More")));
+    let bx = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let pop = gtk::Popover::new();
+    pop.add_css_class("ks-more");
+    let mut buttons = vec![];
+    for (text, act) in items {
+        let b = gtk::Button::with_label(&text);
+        b.add_css_class("flat");
+        b.add_css_class("ks-menu-item");
+        if let Some(c) = b.child() {
+            c.set_halign(gtk::Align::Start);
+        }
+        let p = pop.clone();
+        b.connect_clicked(move |_| {
+            p.popdown();
+            act();
+        });
+        bx.append(&b);
+        buttons.push(b);
+    }
+    pop.set_child(Some(&bx));
+    btn.set_popover(Some(&pop));
+    (btn, buttons)
+}
+
+/// A small pill: kind "" (grey), "kiosk" (accent), "ok" (green), "warn" (amber) or "bad" (red).
+pub fn tag(text: &str, kind: &str) -> gtk::Label {
+    let l = gtk::Label::new(None);
+    l.set_valign(gtk::Align::Center);
+    set_tag(&l, text, kind);
+    l
+}
+
+pub fn set_tag(l: &gtk::Label, text: &str, kind: &str) {
+    l.set_css_classes(&["ks-tag"]);
+    if !kind.is_empty() {
+        l.add_css_class(kind);
+    }
+    l.set_label(text);
+}
+
+/// A page's one main action, white like the scene that shows in Kiosk Mode. `icon` may be empty.
+pub fn light_button(icon: &str, label: &str) -> gtk::Button {
+    let b = if icon.is_empty() { gtk::Button::with_label(&tr(label)) } else { icon_button(icon, label, "", -1, true) };
+    b.add_css_class("light-btn");
+    b.set_valign(gtk::Align::Center);
+    b
+}
+
+/// A rounded panel, like the tapped screen's panel in Kiosk Mode.
+pub fn panel(spacing: i32) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, spacing);
+    b.add_css_class("ks-sheet");
+    b
+}
+
+/// A rounded row tile: round icon, title, a dim line under it, and `end` for its switch, button or check.
+pub struct Tile {
+    pub root: gtk::Box,
+    /// The title's line, for a mark at its end
+    pub head: gtk::Box,
+    pub title: gtk::Label,
+    pub sub: gtk::Label,
+    pub end: gtk::Box,
+}
+
+pub fn tile(icon: &str, title: &str) -> Tile {
+    let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    root.add_css_class("ks-row");
+    let ib = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    ib.add_css_class("ks-icon");
+    ib.set_valign(gtk::Align::Center);
+    let img = gtk::Image::from_icon_name(icon);
+    img.set_pixel_size(20);
+    img.set_vexpand(true);
+    img.set_hexpand(true);
+    ib.append(&img);
+    // the image fills the round box; don't let that make the whole tile grow
+    ib.set_hexpand(false);
+    ib.set_vexpand(false);
+    root.append(&ib);
+    let texts = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    texts.set_valign(gtk::Align::Center);
+    texts.set_hexpand(true);
+    let title = label(title, "heading");
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    // a small natural width, so a tile_grid fits two per line; the labels still use all the room they get
+    title.set_max_width_chars(10);
+    title.set_hexpand(true);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    head.append(&title);
+    texts.append(&head);
+    let sub = label("", "caption dim-label");
+    sub.set_xalign(0.0);
+    sub.set_wrap(true);
+    sub.set_lines(2);
+    sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    sub.set_max_width_chars(10);
+    sub.set_visible(false);
+    texts.append(&sub);
+    root.append(&texts);
+    let end = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    end.set_valign(gtk::Align::Center);
+    root.append(&end);
+    Tile { root, head, title, sub, end }
+}
+
+impl Tile {
+    pub fn set_sub(&self, text: &str) {
+        self.sub.set_label(text);
+        self.sub.set_visible(!text.is_empty());
+    }
+}
+
+/// A tile that opens a page: the whole tile is the button, with a chevron at its end.
+pub fn nav_tile(icon: &str, title: &str) -> (gtk::Button, Tile) {
+    let t = tile(icon, title);
+    t.root.remove_css_class("ks-row");
+    let chev = gtk::Image::from_icon_name("go-next-symbolic");
+    chev.set_opacity(0.5);
+    t.end.append(&chev);
+    let b = gtk::Button::new();
+    b.add_css_class("ks-row");
+    b.set_child(Some(&t.root));
+    (b, t)
+}
+
+/// The green check a finished tile shows.
+pub fn check_badge() -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    b.add_css_class("ks-check");
+    b.set_valign(gtk::Align::Center);
+    let i = gtk::Image::from_icon_name("object-select-symbolic");
+    i.set_vexpand(true);
+    b.append(&i);
+    b.set_vexpand(false);
+    b
+}
+
+/// Tiles side by side, two per line where they fit and one per line on a narrow window.
+pub fn tile_grid() -> gtk::FlowBox {
+    let f = gtk::FlowBox::new();
+    f.set_selection_mode(gtk::SelectionMode::None);
+    f.set_homogeneous(true);
+    f.set_min_children_per_line(1);
+    f.set_max_children_per_line(2);
+    f.set_column_spacing(10);
+    f.set_row_spacing(10);
+    f
+}
+
+/// Add `w` to a tile_grid; the grid's own child stays out of the focus chain.
+pub fn grid_add(f: &gtk::FlowBox, w: &impl IsA<gtk::Widget>) {
+    w.set_size_request(280, -1);
+    f.append(w);
+    if let Some(c) = f.last_child() {
+        c.set_focusable(false);
+    }
 }
 
 /// Inline view switcher with labels for a stack.

@@ -1,12 +1,13 @@
 //! Kiosk Mode → screens and scenes, for several screens:
 //! - the stage: the screens as they stand, each showing what it shows now; tap one for its panel (kiosk on or
-//!   off, sound, and its page in the scene shown now, picked from pictures);
-//! - the scenes as tiles: a scene is a page per kiosk screen; tap one to show it (also from GNOME's power menu).
+//!   off, sound, and which page it shows now);
+//! - the scenes as tiles: a scene is a page per kiosk screen; tap one to show it (also from GNOME's power menu),
+//!   its ⋮ → Adjust pages to pick each screen's page, from pictures or any address.
 //! The main screen (GNOME's primary display, most likely the touchscreen) is where apps open; one sign-in on
 //! it logs every kiosk screen in.
-use super::helpers::{alert, ask, run_async, warning_card};
+use super::helpers::{alert, ask, more_menu, run_async, warning_card};
 use super::page_art::{self, Art};
-use super::screen_picture::short_name;
+use super::stage;
 use super::Win;
 use crate::core::display::{self, MutterState};
 use crate::core::i18n::{tr, trf};
@@ -40,13 +41,6 @@ fn snapshot() -> Snap {
     Snap { st, master, touch, cfg, relogin, running }
 }
 
-/// The inches in a display's name: 27 for "HKC 27\"".
-fn diagonal(name: &str) -> Option<f64> {
-    let at = name.find('"')?;
-    let num: String = name[..at].chars().rev().take_while(|c| c.is_ascii_digit() || *c == '.').collect::<Vec<_>>().into_iter().rev().collect();
-    num.parse::<f64>().ok().filter(|d| (5.0..=120.0).contains(d))
-}
-
 fn label(t: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::new(Some(t));
     l.set_xalign(0.0);
@@ -55,43 +49,6 @@ fn label(t: &str, classes: &[&str]) -> gtk::Label {
         l.add_css_class(c);
     }
     l
-}
-
-fn tag(t: &str, kiosk: bool) -> gtk::Label {
-    let l = gtk::Label::new(Some(t));
-    l.add_css_class("ks-tag");
-    if kiosk {
-        l.add_css_class("kiosk");
-    }
-    l.set_valign(gtk::Align::Center);
-    l
-}
-
-/// A ⋮ menu: (label, action) items.
-fn more_menu(items: Vec<(String, Box<dyn Fn()>)>) -> gtk::MenuButton {
-    let btn = gtk::MenuButton::new();
-    btn.set_icon_name("view-more-symbolic");
-    btn.add_css_class("flat");
-    btn.add_css_class("circular");
-    btn.set_valign(gtk::Align::Center);
-    let bx = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let pop = gtk::Popover::new();
-    for (text, act) in items {
-        let b = gtk::Button::with_label(&text);
-        b.add_css_class("flat");
-        if let Some(c) = b.child() {
-            c.set_halign(gtk::Align::Start);
-        }
-        let p = pop.clone();
-        b.connect_clicked(move |_| {
-            p.popdown();
-            act();
-        });
-        bx.append(&b);
-    }
-    pop.set_child(Some(&bx));
-    btn.set_popover(Some(&pop));
-    btn
 }
 
 pub struct KioskScreens {
@@ -119,13 +76,7 @@ impl KioskScreens {
         root.append(&relogin);
         // the stage
         let overlay = gtk::Overlay::new();
-        let frame = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        frame.add_css_class("ks-stage");
-        let stage = gtk::Box::new(gtk::Orientation::Horizontal, 28);
-        stage.set_halign(gtk::Align::Center);
-        stage.set_valign(gtk::Align::End);
-        stage.set_hexpand(true);
-        frame.append(&stage);
+        let (frame, stage) = stage::new_stage();
         overlay.set_child(Some(&frame));
         let hint = label(&tr("Tap a screen"), &["dim-label", "caption"]);
         hint.set_visible(false);
@@ -224,34 +175,16 @@ impl KioskScreens {
     }
 
     fn screen_name(&self, connector: &str) -> String {
-        let data = self.data.borrow();
-        data.st.as_ref().and_then(|st| st.monitors.iter().find(|m| m.connector == connector)).map_or(connector.to_string(), short_name)
+        stage::name(self.data.borrow().st.as_ref(), connector)
     }
 
-    /// Size of a screen as it stands, in inches: its shape from its picture size, its size from the inches in
-    /// its name (27" next to 16" looks bigger); 24" 16:9 when unknown.
     fn shape(&self, connector: &str) -> (f64, f64) {
-        let data = self.data.borrow();
-        let st = data.st.as_ref();
-        let (w, h) = st
-            .and_then(|st| {
-                let lm = st.logical.iter().find(|lm| lm.monitors.iter().any(|c| c == connector))?;
-                let (w, h) = st.logical_size(lm, lm.trans);
-                (w > 0 && h > 0).then_some((w as f64, h as f64))
-            })
-            .unwrap_or((16.0, 9.0));
-        let inch = st.and_then(|st| st.monitors.iter().find(|m| m.connector == connector)).and_then(|m| diagonal(&m.display_name)).unwrap_or(24.0);
-        let hyp = (w * w + h * h).sqrt();
-        (inch * w / hyp, inch * h / hyp)
+        stage::shape(self.data.borrow().st.as_ref(), connector)
     }
 
     /// The connected screens, left to right as they stand.
     fn shown(&self) -> Vec<String> {
-        let data = self.data.borrow();
-        let Some(st) = &data.st else { return vec![] };
-        let mut lms: Vec<_> = st.logical.iter().collect();
-        lms.sort_by_key(|lm| (lm.x, lm.y));
-        lms.iter().filter_map(|lm| lm.monitors.first().cloned()).collect()
+        self.data.borrow().st.as_ref().map(stage::shown).unwrap_or_default()
     }
 
     fn render(self: &Rc<Self>, s: Snap) {
@@ -294,52 +227,31 @@ impl KioskScreens {
     }
 
     fn fill_stage(self: &Rc<Self>, shown: &[String]) {
-        while let Some(c) = self.stage.first_child() {
-            self.stage.remove(&c);
-        }
-        const MAX_H: f64 = 150.0;
-        const MAX_W: f64 = 500.0;
-        let sizes: Vec<(f64, f64)> = shown.iter().map(|c| self.shape(c)).collect();
-        let tallest = sizes.iter().map(|s| s.1).fold(1.0, f64::max);
-        let total: f64 = sizes.iter().map(|s| s.0).sum();
-        let gaps = 28.0 * shown.len().saturating_sub(1) as f64;
-        let scale = (MAX_H / tallest).min((MAX_W - gaps) / total.max(1.0));
-        let (master, sel) = (self.data.borrow().master.clone(), self.selected.borrow().clone());
-        for (c, (w, h)) in shown.iter().zip(sizes) {
-            let (art, page) = self.showing(c);
-            let kiosk = self.data.borrow().cfg.screen_on(c).is_some();
-            let b = gtk::Button::new();
-            b.add_css_class("flat");
-            b.add_css_class("ks-mon");
-            b.set_valign(gtk::Align::End);
-            let bx = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            bx.append(&page_art::monitor(art, page, (w * scale) as i32, (h * scale) as i32, *c == sel));
-            let name = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            name.set_halign(gtk::Align::Center);
-            name.append(&label(&self.screen_name(c), &["heading"]));
-            let main = master.as_ref() == Some(c);
-            let t = match (main, kiosk) {
-                (true, true) => tr("Main · Kiosk"),
-                (true, false) => tr("Main"),
-                (false, true) => tr("Kiosk"),
-                (false, false) => tr("Desktop"),
-            };
-            name.append(&tag(&t, kiosk));
-            bx.append(&name);
-            b.set_child(Some(&bx));
-            let (w, c2) = (Rc::downgrade(self), c.clone());
-            b.connect_clicked(move |_| {
-                let Some(m) = w.upgrade() else { return };
-                *m.selected.borrow_mut() = c2.clone();
-                // rebuilding the stage removes this button: do it after the click
-                glib::idle_add_local_once(move || {
-                    let shown = m.shown();
-                    m.fill_stage(&shown);
-                    m.fill_sheet();
-                });
-            });
-            self.stage.append(&b);
-        }
+        let master = self.data.borrow().master.clone();
+        let screens: Vec<stage::Screen> = shown
+            .iter()
+            .map(|c| {
+                let (art, page) = self.showing(c);
+                let kiosk = self.data.borrow().cfg.screen_on(c).is_some();
+                let tag = match (master.as_ref() == Some(c), kiosk) {
+                    (true, true) => tr("Main · Kiosk"),
+                    (true, false) => tr("Main"),
+                    (false, true) => tr("Kiosk"),
+                    (false, false) => tr("Desktop"),
+                };
+                stage::Screen { connector: c.clone(), art, page, tag, tag_kind: if kiosk { "kiosk" } else { "" } }
+            })
+            .collect();
+        let w = Rc::downgrade(self);
+        let pick: Rc<dyn Fn(String)> = Rc::new(move |c| {
+            let Some(m) = w.upgrade() else { return };
+            *m.selected.borrow_mut() = c;
+            let shown = m.shown();
+            m.fill_stage(&shown);
+            m.fill_sheet();
+        });
+        let sel = self.selected.borrow().clone();
+        stage::fill(&self.stage, self.data.borrow().st.as_ref(), &screens, &sel, pick);
     }
 
     /// The tapped screen's panel: kiosk or not, sound, and its page in the scene shown now.
@@ -348,11 +260,11 @@ impl KioskScreens {
             self.sheet.remove(&c);
         }
         let sel = self.selected.borrow().clone();
-        let (main, kiosk, scene, cfg, running) = {
+        let (main, kiosk, scene, running) = {
             let d = self.data.borrow();
             let kiosk = d.cfg.screen_on(&sel).cloned();
             let running = kiosk.as_ref().is_some_and(|s| d.running.contains(&s.id));
-            (d.master.as_deref() == Some(sel.as_str()), kiosk, d.cfg.scene.clone(), d.cfg.clone(), running)
+            (d.master.as_deref() == Some(sel.as_str()), kiosk, d.cfg.scene.clone(), running)
         };
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -422,81 +334,18 @@ impl KioskScreens {
                         m.set_main(&c);
                     }
                 }),
-            )]));
+            )]).0);
         }
-        let Some(s) = kiosk else {
+        if kiosk.is_none() {
             self.sheet.append(&label(&tr("Switch Kiosk on to show a page on this screen."), &["dim-label"]));
-            return;
-        };
-        // its page in the scene shown now, picked from pictures
-        let now = cfg.page(&s.id);
-        let chips = adw::WrapBox::new();
-        chips.set_child_spacing(8);
-        chips.set_line_spacing(8);
-        let mut urls = ks::suggested();
-        for u in cfg.recent.iter().filter(|u| !urls.contains(u)).take(3).cloned().collect::<Vec<_>>() {
-            urls.push(u);
         }
-        if !urls.contains(&now) {
-            urls.push(now.clone());
-        }
-        for u in urls {
-            let b = gtk::Button::new();
-            b.add_css_class("ks-chip");
-            if u == now {
-                b.add_css_class("on");
-            }
-            b.set_tooltip_text(Some(&u));
-            let c = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            c.append(&page_art::chip(Art::of(&u), 44, 26));
-            c.append(&gtk::Label::new(Some(&ks::page_label(&u))));
-            b.set_child(Some(&c));
-            let (w, id, scene) = (Rc::downgrade(self), s.id.clone(), scene.clone());
-            b.connect_clicked(move |_| {
-                if let Some(m) = w.upgrade() {
-                    m.set_scene_page(&scene, &id, &u);
-                }
-            });
-            chips.append(&b);
-        }
-        let other = gtk::Button::new();
-        other.add_css_class("ks-chip");
-        other.add_css_class("plain");
-        other.set_child(Some(&adw::ButtonContent::builder().icon_name("document-edit-symbolic").label(tr("Other…")).build()));
-        let (w, id, name) = (Rc::downgrade(self), s.id.clone(), self.screen_name(&sel));
-        other.connect_clicked(move |_| {
-            if let Some(m) = w.upgrade() {
-                m.other_page(&id, &name);
-            }
-        });
-        chips.append(&other);
-        self.sheet.append(&chips);
-    }
-
-    /// Any address for a screen, in the scene shown now.
-    fn other_page(self: &Rc<Self>, id: &str, name: &str) {
-        let cfg = ks::load();
-        let d = alert(&tr("Another page"), &trf("What {screen} shows in {scene}.", &[("screen", &name), ("scene", &cfg.scene)]), &[("cancel", &tr("Cancel")), ("save", &tr("Show"))], Some("save"), None);
-        let entry = gtk::Entry::new();
-        entry.set_text(&cfg.page(id));
-        entry.set_activates_default(true);
-        d.set_extra_child(Some(&entry));
-        let (w, e, id, scene) = (Rc::downgrade(self), entry.clone(), id.to_string(), cfg.scene.clone());
-        ask(&self.root, d, move |r| {
-            if r == "save" {
-                if let Some(m) = w.upgrade() {
-                    m.set_scene_page(&scene, &id, e.text().trim());
-                }
-            }
-        });
-        entry.grab_focus();
     }
 
     fn fill_scenes(self: &Rc<Self>) {
         self.scenes.remove_all();
         let cfg = self.data.borrow().cfg.clone();
         let sizes: Vec<(String, (f64, f64))> = cfg.screens.iter().map(|s| (s.id.clone(), self.shape(&s.connector))).collect();
-        for sc in &cfg.scenes {
+        for (i, sc) in cfg.scenes.iter().enumerate() {
             let active = sc.name == cfg.scene;
             let page = |id: &str| sc.pages.get(id).cloned().unwrap_or_else(|| ks::DEFAULT_URL.into());
             let btn = gtk::Button::new();
@@ -511,7 +360,7 @@ impl KioskScreens {
             pic.set_hexpand(true);
             pic.set_margin_bottom(10);
             bx.append(&pic);
-            bx.append(&label(&sc.name, &["heading"]));
+            bx.append(&label(&format!("{}. {}", i + 1, sc.name), &["heading"]));
             let labels: Vec<String> = sizes.iter().map(|(id, _)| ks::page_label(&page(id))).collect();
             bx.append(&label(&if active { tr("Showing") } else { labels.join(" · ") }, &["caption", "ks-sub"]));
             btn.set_child(Some(&bx));
@@ -527,7 +376,7 @@ impl KioskScreens {
             overlay.set_child(Some(&btn));
             let mut items: Vec<(String, Box<dyn Fn()>)> = vec![];
             let (w, n) = (Rc::downgrade(self), sc.name.clone());
-            items.push((tr("Change pages"), Box::new(move || if let Some(m) = w.upgrade() { m.edit_pages(&n) })));
+            items.push((tr("Adjust pages"), Box::new(move || if let Some(m) = w.upgrade() { m.edit_pages(&n) })));
             let (w, n) = (Rc::downgrade(self), sc.name.clone());
             items.push((tr("Rename"), Box::new(move || if let Some(m) = w.upgrade() { m.name_dialog(&tr("Rename scene"), &n, Some(n.clone())) })));
             if cfg.scenes.len() > 1 {
@@ -541,7 +390,7 @@ impl KioskScreens {
                     }),
                 ));
             }
-            let more = more_menu(items);
+            let (more, _) = more_menu(items);
             more.set_halign(gtk::Align::End);
             more.set_valign(gtk::Align::End);
             more.set_margin_bottom(22);
@@ -566,80 +415,159 @@ impl KioskScreens {
         let w = Rc::downgrade(self);
         add.connect_clicked(move |_| {
             if let Some(m) = w.upgrade() {
-                m.name_dialog(&tr("New scene"), "", None);
+                // prefilled "Scene" (or "Scene 2"… when taken), selected so typing replaces it
+                let taken: Vec<String> = m.data.borrow().cfg.scenes.iter().map(|s| s.name.clone()).collect();
+                let base = tr("Scene");
+                let name = (1..).map(|i| if i == 1 { base.clone() } else { format!("{} {}", base, i) }).find(|n| !taken.contains(n)).unwrap_or(base);
+                m.name_dialog(&tr("New scene"), &name, None);
             }
         });
         self.scenes.append(&add);
     }
 
-    fn set_scene_page(self: &Rc<Self>, scene: &str, id: &str, url: &str) {
-        let (m, scene, id, url) = (self.clone(), scene.to_string(), id.to_string(), url.to_string());
-        run_async(move || ks::set_scene_page(&scene, &id, &url), move |r| {
-            if let Err(e) = r {
-                m.win.show_toast(&e);
-            }
-            m.refresh();
-        });
-    }
-
-    /// Suggested pages under an address, one tap each: Autodarts, this PC's board, AutoGlow Studio and
-    /// Dashboard, then pages used before. The one in the address is lit.
-    fn suggestions(cfg: &Config, entry: &adw::EntryRow) -> adw::WrapBox {
-        let chips = adw::WrapBox::new();
-        chips.set_child_spacing(6);
-        chips.set_line_spacing(6);
-        chips.set_margin_top(8);
-        let mut urls: Vec<String> = ks::suggested();
-        for u in cfg.recent.iter().filter(|u| !urls.contains(u)).take(3).cloned().collect::<Vec<_>>() {
-            urls.push(u);
-        }
-        let mut buttons: Vec<(gtk::Button, String)> = vec![];
-        for u in urls {
-            let b = gtk::Button::with_label(&ks::page_label(&u));
-            b.add_css_class("page-chip");
-            b.set_tooltip_text(Some(&u));
-            let (e, u2) = (entry.clone(), u.clone());
-            b.connect_clicked(move |_| e.set_text(&u2));
-            chips.append(&b);
-            buttons.push((b, u));
-        }
-        let light = move |text: &str| {
-            let now = ks::normalize_url(text);
-            for (b, u) in &buttons {
-                if *u == now {
-                    b.add_css_class("lit");
-                } else {
-                    b.remove_css_class("lit");
+    /// One screen's page in a scene: a button with the page's picture and name; it opens the pages to pick
+    /// from (Autodarts, this PC's board, AG Studio and Dashboard, pages used before with a × to forget
+    /// them) and a field for any other address. `page` holds the pick.
+    fn page_picker(cfg: &Config, page: Rc<RefCell<String>>) -> gtk::MenuButton {
+        let mb = gtk::MenuButton::new();
+        mb.add_css_class("ks-picker");
+        mb.set_valign(gtk::Align::Center);
+        // one width for every screen's button, so the pictures line up
+        mb.set_size_request(200, -1);
+        let show: Rc<dyn Fn(&str)> = {
+            let mb = mb.clone();
+            Rc::new(move |u: &str| {
+                let c = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                c.append(&page_art::chip(Art::of(u), 56, 32));
+                let l = gtk::Label::new(Some(&ks::page_label(u)));
+                l.add_css_class("heading");
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                l.set_max_width_chars(14);
+                l.set_hexpand(true);
+                l.set_xalign(0.0);
+                c.append(&l);
+                c.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+                mb.set_child(Some(&c));
+                mb.set_tooltip_text(Some(u));
+            })
+        };
+        show(&page.borrow());
+        let pop = gtk::Popover::new();
+        pop.add_css_class("ks-pick-pop");
+        mb.set_popover(Some(&pop));
+        let fixed = ks::suggested();
+        let recent: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(cfg.recent.iter().filter(|u| !fixed.contains(u)).take(3).cloned().collect()));
+        // filled each time it opens, so the tick follows the pick and a forgotten page is gone
+        type Fill = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+        let fill: Fill = Rc::new(RefCell::new(None));
+        let f = {
+            let (pop, page, show, recent, fill2) = (pop.clone(), page.clone(), show.clone(), recent.clone(), fill.clone());
+            move || {
+                let now = page.borrow().clone();
+                let bx = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                let pick: Rc<dyn Fn(String)> = {
+                    let (pop, page, show) = (pop.clone(), page.clone(), show.clone());
+                    Rc::new(move |u: String| {
+                        show(&u);
+                        *page.borrow_mut() = u;
+                        pop.popdown();
+                    })
+                };
+                let used = recent.borrow().clone();
+                for (u, forget) in fixed.iter().map(|u| (u.clone(), false)).chain(used.into_iter().map(|u| (u, true))) {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                    let b = gtk::Button::new();
+                    b.add_css_class("flat");
+                    b.add_css_class("ks-pick-row");
+                    b.set_hexpand(true);
+                    b.set_tooltip_text(Some(&u));
+                    let c = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                    c.append(&page_art::chip(Art::of(&u), 44, 26));
+                    let l = gtk::Label::new(Some(&ks::page_label(&u)));
+                    l.set_hexpand(true);
+                    l.set_xalign(0.0);
+                    c.append(&l);
+                    let tick = gtk::Image::from_icon_name("object-select-symbolic");
+                    tick.set_opacity(if u == now { 1.0 } else { 0.0 });
+                    c.append(&tick);
+                    b.set_child(Some(&c));
+                    let (p, u2) = (pick.clone(), u.clone());
+                    b.connect_clicked(move |_| p(u2.clone()));
+                    row.append(&b);
+                    if forget {
+                        let x = gtk::Button::from_icon_name("window-close-symbolic");
+                        x.add_css_class("flat");
+                        x.add_css_class("circular");
+                        x.set_valign(gtk::Align::Center);
+                        x.set_tooltip_text(Some(&tr("Remove from suggestions")));
+                        let (recent, fill) = (recent.clone(), fill2.clone());
+                        x.connect_clicked(move |_| {
+                            recent.borrow_mut().retain(|r| *r != u);
+                            let u = u.clone();
+                            run_async(move || ks::edit_scenes(move |cfg| {
+                                cfg.recent.retain(|r| *r != u);
+                                true
+                            }), |_| {});
+                            if let Some(f) = fill.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                        row.append(&x);
+                    }
+                    bx.append(&row);
                 }
+                let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+                sep.set_margin_top(4);
+                sep.set_margin_bottom(4);
+                bx.append(&sep);
+                let e = gtk::Entry::new();
+                e.set_placeholder_text(Some(&tr("Other address…")));
+                e.set_primary_icon_name(Some("web-browser-symbolic"));
+                let listed = fixed.contains(&now) || recent.borrow().contains(&now);
+                if !listed {
+                    e.set_text(&now);
+                }
+                let p = pick.clone();
+                e.connect_activate(move |e| {
+                    let t = e.text().trim().to_string();
+                    if !t.is_empty() {
+                        p(ks::normalize_url(&t));
+                    }
+                });
+                bx.append(&e);
+                pop.set_child(Some(&bx));
             }
         };
-        light(&entry.text());
-        entry.connect_changed(move |e| light(&e.text()));
-        chips
+        *fill.borrow_mut() = Some(Box::new(f));
+        let fill2 = fill.clone();
+        pop.connect_show(move |_| {
+            if let Some(f) = fill2.borrow().as_ref() {
+                f();
+            }
+        });
+        mb
     }
 
-    /// The page every kiosk screen shows in scene `name`.
+    /// The page every kiosk screen shows in scene `name`: one row per screen, its page picked from pictures.
     fn edit_pages(self: &Rc<Self>, name: &str) {
         let cfg = ks::load();
         let Some(sc) = cfg.scenes.iter().find(|s| s.name == name).cloned() else { return };
-        let d = alert(&sc.name, &tr("The page each kiosk screen shows in this scene."), &[("cancel", &tr("Cancel")), ("save", &tr("Save"))], Some("save"), None);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
-        let mut entries: Vec<(String, adw::EntryRow)> = vec![];
+        let d = alert(&sc.name, &tr("What each kiosk screen shows in this scene."), &[("cancel", &tr("Cancel")), ("save", &tr("Save"))], Some("save"), None);
+        let list = gtk::ListBox::new();
+        list.add_css_class("boxed-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        let mut picks: Vec<(String, Rc<RefCell<String>>)> = vec![];
         for s in &cfg.screens {
-            let list = gtk::ListBox::new();
-            list.add_css_class("boxed-list");
-            list.set_selection_mode(gtk::SelectionMode::None);
-            let e = adw::EntryRow::new();
-            e.set_title(&self.screen_name(&s.connector));
-            e.set_text(sc.pages.get(&s.id).map_or(ks::DEFAULT_URL, |u| u.as_str()));
-            list.append(&e);
-            let section = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            section.append(&list);
-            section.append(&Self::suggestions(&cfg, &e));
-            body.append(&section);
-            entries.push((s.id.clone(), e));
+            let page = Rc::new(RefCell::new(sc.pages.get(&s.id).cloned().unwrap_or_else(|| ks::DEFAULT_URL.into())));
+            let row = adw::ActionRow::new();
+            row.set_title(&self.screen_name(&s.connector));
+            row.set_title_lines(1);
+            row.add_prefix(&gtk::Image::from_icon_name("video-display-symbolic"));
+            row.add_suffix(&Self::page_picker(&cfg, page.clone()));
+            list.append(&row);
+            picks.push((s.id.clone(), page));
         }
-        d.set_extra_child(Some(&body));
+        d.set_extra_child(Some(&list));
         let w = Rc::downgrade(self);
         let scene = sc.name.clone();
         ask(&self.root, d, move |r| {
@@ -647,9 +575,9 @@ impl KioskScreens {
                 return;
             }
             let Some(m) = w.upgrade() else { return };
-            let changes: Vec<(String, String)> = entries
+            let changes: Vec<(String, String)> = picks
                 .iter()
-                .map(|(id, e)| (id.clone(), e.text().trim().to_string()))
+                .map(|(id, p)| (id.clone(), p.borrow().clone()))
                 .filter(|(id, u)| sc.pages.get(id).map_or(ks::DEFAULT_URL, |p| p.as_str()) != ks::normalize_url(u))
                 .collect();
             if changes.is_empty() {
@@ -717,8 +645,8 @@ impl KioskScreens {
     }
 
     fn set_main(self: &Rc<Self>, connector: &str) {
-        let (m, c, name) = (self.clone(), connector.to_string(), self.screen_name(connector));
-        run_async(move || ks::set_main(&c), move |r| {
+        let (m, c, name, at) = (self.clone(), connector.to_string(), self.screen_name(connector), self.win.screen_connector());
+        run_async(move || ks::set_main(&c, at.as_deref()), move |r| {
             match r {
                 Ok(_) => m.win.show_toast(&trf("{screen} is the main screen now.", &[("screen", &name)])),
                 Err(e) => m.win.show_toast(&trf("Could not change the screen: {error}", &[("error", &e)])),

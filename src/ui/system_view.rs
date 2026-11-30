@@ -1,13 +1,16 @@
 //! System Utilities and Tweaks: Essentials (what Apply All covers) and Extras tabs, with a progress overlay
-//! for Apply All.
+//! for Apply All. Laid out like Kiosk Mode: a ring of how many essentials are done with one Apply All button,
+//! then a tile per setting, and the Minimal Desktop and SUIT Keyboard tiles below them.
 use super::fast_boot_view::summarize_fast_boot;
-use super::helpers::{alert, ask, esc, group, icon_button, page_shell, run_async, switch_row, view_switcher, BadgeOrButton};
+use super::helpers::{alert, ask, check_badge, grid_add, label, light_button, nav_tile, page_shell, run_async, tile, tile_grid, view_switcher, Tile};
 use super::hw_overlay_view::summarize_hw_overlay;
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
 use crate::core::{boot, debloat, desktop, keyring, power, system, util};
 use adw::prelude::*;
+use gtk::cairo;
 use std::cell::Cell;
+use std::f64::consts::PI;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +39,79 @@ struct Data {
     hw_overlay: (bool, serde_json::Value),
 }
 
+/// A tile with a button that fixes it, or a green check once it is done.
+struct Fix {
+    tile: Tile,
+    btn: gtk::Button,
+    check: gtk::Box,
+}
+
+impl Fix {
+    fn new(icon: &str, title: &str) -> Fix {
+        let tile = tile(icon, &tr(title));
+        let btn = gtk::Button::new();
+        btn.add_css_class("suggested-action");
+        btn.add_css_class("compact-btn");
+        btn.set_valign(gtk::Align::Center);
+        tile.end.append(&btn);
+        btn.set_visible(false);
+        let check = check_badge();
+        check.set_visible(false);
+        tile.end.append(&check);
+        Fix { tile, btn, check }
+    }
+
+    /// Done: the check; otherwise the button, labelled `button`.
+    fn set(&self, done: bool, sub: &str, button: &str) {
+        self.tile.set_sub(sub);
+        self.check.set_visible(done);
+        self.btn.set_visible(!done);
+        self.btn.set_label(button);
+    }
+}
+
+fn switch_tile(icon: &str, title: &str, sub: &str) -> (Tile, gtk::Switch) {
+    let t = tile(icon, &tr(title));
+    t.set_sub(&tr(sub));
+    let s = gtk::Switch::new();
+    s.set_valign(gtk::Align::Center);
+    t.end.append(&s);
+    (t, s)
+}
+
+/// The ring on the stage: `done` of `total` essentials.
+fn progress_ring(size: i32, val: Rc<Cell<(usize, usize)>>) -> gtk::DrawingArea {
+    let a = gtk::DrawingArea::new();
+    a.set_content_width(size);
+    a.set_content_height(size);
+    a.set_valign(gtk::Align::Center);
+    a.set_draw_func(move |_, cr, w, h| {
+        let (done, total) = val.get();
+        let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+        let r = cx.min(cy) - 8.0;
+        cr.set_line_width(12.0);
+        cr.set_line_cap(cairo::LineCap::Round);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+        cr.arc(cx, cy, r, 0.0, 2.0 * PI);
+        let _ = cr.stroke();
+        if done > 0 && total > 0 {
+            cr.set_source_rgb(0x57 as f64 / 255.0, 0xe3 as f64 / 255.0, 0x89 as f64 / 255.0);
+            let end = -PI / 2.0 + 2.0 * PI * done as f64 / total as f64;
+            cr.arc(cx, cy, r, -PI / 2.0, end);
+            let _ = cr.stroke();
+        }
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(r * 0.5);
+        let t = format!("{}/{}", done, total);
+        if let Ok(e) = cr.text_extents(&t) {
+            cr.move_to(cx - e.width() / 2.0 - e.x_bearing(), cy - e.height() / 2.0 - e.y_bearing());
+            let _ = cr.show_text(&t);
+        }
+    });
+    a
+}
+
 pub struct SystemView {
     nav: adw::NavigationPage,
     win: Win,
@@ -45,28 +121,29 @@ pub struct SystemView {
     pending: Cell<bool>,
     keyring_oo7: bool,
     keyring_blank: Cell<bool>,
+    ring: gtk::DrawingArea,
+    ring_val: Rc<Cell<(usize, usize)>>,
+    hero_title: gtk::Label,
+    hero_sub: gtk::Label,
     btn_apply_all: gtk::Button,
     overlay_box: gtk::Box,
     lbl_step: gtk::Label,
     lbl_detail: gtk::Label,
     pbar: gtk::ProgressBar,
-    lbl_profile: gtk::Label,
-    row_autologin: adw::SwitchRow,
-    row_blanking: adw::SwitchRow,
-    row_keyring: adw::ActionRow,
-    keyring: BadgeOrButton,
-    row_visuals: adw::ActionRow,
-    visuals: BadgeOrButton,
-    row_touch: adw::SwitchRow,
-    row_minimal: adw::SwitchRow,
-    row_keyboard: adw::ActionRow,
-    row_fast_boot: adw::ActionRow,
-    row_hw_overlay: adw::ActionRow,
-    row_debloat: adw::ActionRow,
-    debloat: BadgeOrButton,
-    row_chromium: adw::ActionRow,
-    chromium: BadgeOrButton,
-    discord: BadgeOrButton,
+    power: Tile,
+    power_check: gtk::Box,
+    autologin: gtk::Switch,
+    blanking: gtk::Switch,
+    keyring: Fix,
+    visuals: Fix,
+    debloat: Fix,
+    chromium: Fix,
+    touch: gtk::Switch,
+    minimal: (Tile, gtk::Switch),
+    keyboard: Tile,
+    fast_boot: Tile,
+    hw_overlay: Tile,
+    discord: Fix,
 }
 
 impl Page for SystemView {
@@ -118,7 +195,9 @@ impl SystemView {
         stack.add_titled(&sc_x, Some("extras"), &tr("Extras"));
         stack.set_vexpand(true);
         let pb = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        pb.append(&view_switcher(&stack, 8));
+        let tabs = view_switcher(&stack, 8);
+        tabs.add_css_class("light-tabs");
+        pb.append(&tabs);
         pb.append(&stack);
         root.set_child(Some(&pb));
         let nav = adw::NavigationPage::builder().title(tr("System Utilities and Tweaks")).tag("system").child(&root).build();
@@ -158,71 +237,84 @@ impl SystemView {
         overlay_box.append(&card);
         root.add_overlay(&overlay_box);
 
-        let gs = group(&tr("Essentials"), "");
-        let btn_apply_all = icon_button("system-run-symbolic", "Apply All", "suggested-action compact-btn", 36, false);
-        gs.set_header_suffix(Some(&btn_apply_all));
-        main.append(&gs);
-        let gx = group(&tr("Extras"), "");
-        extra.append(&gx);
+        // Essentials: the stage with the ring, then a tile each
+        let stage = gtk::Box::new(gtk::Orientation::Horizontal, 24);
+        stage.add_css_class("ks-stage");
+        stage.add_css_class("hero");
+        stage.set_margin_top(4);
+        let ring_val = Rc::new(Cell::new((0, 7)));
+        let ring = progress_ring(132, ring_val.clone());
+        ring.set_margin_start(24);
+        stage.append(&ring);
+        let texts = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        texts.set_valign(gtk::Align::Center);
+        texts.set_hexpand(true);
+        let hero_title = label(&tr("Checking..."), "ks-hero-title");
+        hero_title.set_xalign(0.0);
+        hero_title.set_wrap(true);
+        texts.append(&hero_title);
+        let hero_sub = label("", "dim-label");
+        hero_sub.set_xalign(0.0);
+        hero_sub.set_wrap(true);
+        texts.append(&hero_sub);
+        let btn_apply_all = light_button("object-select-symbolic", "Apply All");
+        btn_apply_all.set_halign(gtk::Align::Start);
+        btn_apply_all.set_margin_top(8);
+        btn_apply_all.set_visible(false);
+        texts.append(&btn_apply_all);
+        texts.set_margin_end(24);
+        stage.append(&texts);
+        main.append(&stage);
 
-        let row_profile = super::helpers::action_row(&tr("Power Profile"), &tr("Locks CPU to maximum performance."));
-        let lbl_profile = gtk::Label::new(Some(&tr("Checking...")));
-        lbl_profile.add_css_class("dim-label");
-        row_profile.add_suffix(&lbl_profile);
-        gs.add(&row_profile);
-        let row_autologin = switch_row("Automatic Login", "Bypass password prompt when turning on.");
-        gs.add(&row_autologin);
-        let row_blanking = switch_row("Display Always On", "Keep screen lit continuously.");
-        gs.add(&row_blanking);
-        let row_keyring = super::helpers::action_row(&tr("Keyring Password"), &tr("Unlock apps without password popups."));
-        let kr = BadgeOrButton::new("dialog-password-symbolic", "Remove Password", "suggested-action compact-btn", 36);
-        row_keyring.add_suffix(&kr.widget);
-        gs.add(&row_keyring);
-        let row_visuals = super::helpers::action_row(&tr("Appearance and Theme"), &tr("Dark theme and clean wallpaper."));
-        let vis = BadgeOrButton::new("preferences-desktop-wallpaper-symbolic", "Apply Theme", "suggested-action compact-btn", 36);
-        row_visuals.add_suffix(&vis.widget);
-        gs.add(&row_visuals);
-        let row_touch = switch_row("Touchscreen Tweaks", "Enlarge top bar, controls, and keyboard.");
-        gx.add(&row_touch);
-        let row_minimal = switch_row("Minimal Desktop", "Checking...");
-        let exp = gtk::Label::new(Some(&tr("EXPERIMENTAL")));
-        exp.add_css_class("status-pill-experimental");
-        exp.set_valign(gtk::Align::Center);
-        row_minimal.add_suffix(&exp);
-        gs.add(&row_minimal);
-        let nav_row = |t: &str, s: &str| {
-            let r = super::helpers::action_row(&tr(t), &tr(s));
-            r.set_activatable(true);
-            r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            r
+        let ge = tile_grid();
+        let power = tile("power-profile-performance-symbolic", &tr("Power Profile"));
+        let power_check = check_badge();
+        power_check.set_visible(false);
+        power.end.append(&power_check);
+        grid_add(&ge, &power.root);
+        let (al, autologin) = switch_tile("avatar-default-symbolic", "Automatic Login", "Bypass password prompt when turning on.");
+        grid_add(&ge, &al.root);
+        let (bl, blanking) = switch_tile("video-display-symbolic", "Display Always On", "Keep screen lit continuously.");
+        grid_add(&ge, &bl.root);
+        let keyring = Fix::new("dialog-password-symbolic", "Keyring Password");
+        grid_add(&ge, &keyring.tile.root);
+        let visuals = Fix::new("weather-clear-night-symbolic", "Appearance and Theme");
+        grid_add(&ge, &visuals.tile.root);
+        let debloat = Fix::new("user-trash-symbolic", "Remove Unused Apps");
+        grid_add(&ge, &debloat.tile.root);
+        let chromium = Fix::new("web-browser-symbolic", "Chromium Web Browser");
+        grid_add(&ge, &chromium.tile.root);
+        let exp_badge = || {
+            let exp = gtk::Image::from_icon_name("applications-science-symbolic");
+            exp.add_css_class("ks-exp");
+            exp.set_tooltip_text(Some(&tr("EXPERIMENTAL")));
+            exp
         };
+        let (mt, ms) = switch_tile("view-app-grid-symbolic", "Minimal Desktop", "Checking...");
+        mt.head.append(&exp_badge());
+        grid_add(&ge, &mt.root);
         // On/off and every keyboard setting live on its own page
-        let row_keyboard = super::helpers::action_row(&tr("SUIT Keyboard"), &tr("Checking..."));
-        row_keyboard.set_activatable(true);
-        let exp = gtk::Label::new(Some(&tr("EXPERIMENTAL")));
-        exp.add_css_class("status-pill-experimental");
-        exp.set_valign(gtk::Align::Center);
-        row_keyboard.add_suffix(&exp);
-        row_keyboard.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-        gs.add(&row_keyboard);
-        let row_fast_boot = nav_row("Fast Boot", "Pick boot-time tweaks one by one.");
-        gx.add(&row_fast_boot);
-        let row_hw_overlay = nav_row("Hardware Overlay", "Show CPU, temperature, RAM and camera FPS on the wallpaper.");
-        gx.add(&row_hw_overlay);
-        let row_debloat = super::helpers::action_row(&tr("Remove Unused Apps"), &tr("Remove default desktop apps like LibreOffice, Maps, and Weather."));
-        let db = BadgeOrButton::new("user-trash-symbolic", "Review & Clean", "suggested-action compact-btn", 36);
-        row_debloat.add_suffix(&db.widget);
-        gs.add(&row_debloat);
-        let row_chromium = super::helpers::action_row(&tr("Chromium Web Browser"), &tr("Required browser for Autodarts board display and kiosk."));
-        let ch = BadgeOrButton::new("software-update-available-symbolic", "Install Chromium", "suggested-action compact-btn", 36);
-        row_chromium.add_suffix(&ch.widget);
-        gs.add(&row_chromium);
-        let row_discord = super::helpers::action_row(&tr("Discord"), &tr("Join the official Autodarts and IteraThor community servers for quick support and updates."));
-        let dc = BadgeOrButton::new("software-update-available-symbolic", "Install Discord", "suggested-action compact-btn", 36);
-        row_discord.add_suffix(&dc.widget);
-        gx.add(&row_discord);
-        let row_adv = nav_row("Advanced Users", "Tailscale remote VPN and Android Darts Scorer app.");
-        gx.add(&row_adv);
+        let (b_kb, keyboard) = nav_tile("input-keyboard-symbolic", &tr("SUIT Keyboard"));
+        keyboard.set_sub(&tr("Checking..."));
+        keyboard.head.append(&exp_badge());
+        grid_add(&ge, &b_kb);
+        main.append(&ge);
+
+        // Extras
+        let gx = tile_grid();
+        let (tt, touch) = switch_tile("touch-hand-symbolic", "Touchscreen Tweaks", "Enlarge top bar, controls, and keyboard.");
+        grid_add(&gx, &tt.root);
+        let (b_fast, fast_boot) = nav_tile("thunderbolt-symbolic", &tr("Fast Boot"));
+        grid_add(&gx, &b_fast);
+        let (b_hw, hw_overlay) = nav_tile("preferences-desktop-wallpaper-symbolic", &tr("Hardware Overlay"));
+        grid_add(&gx, &b_hw);
+        let (b_adv, adv) = nav_tile("utilities-terminal-symbolic", &tr("Advanced Users"));
+        adv.set_sub(&tr("Tailscale remote VPN and Android Darts Scorer app."));
+        grid_add(&gx, &b_adv);
+        let discord = Fix::new("system-users-symbolic", "Discord");
+        discord.tile.set_sub(&tr("Autodarts and IteraThor community: help and news."));
+        grid_add(&gx, &discord.tile.root);
+        extra.append(&gx);
 
         let me = Rc::new(SystemView {
             nav,
@@ -233,60 +325,63 @@ impl SystemView {
             pending: Cell::new(false),
             keyring_oo7: keyring::uses_oo7(),
             keyring_blank: Cell::new(false),
+            ring,
+            ring_val,
+            hero_title,
+            hero_sub,
             btn_apply_all,
             overlay_box,
             lbl_step,
             lbl_detail,
             pbar,
-            lbl_profile,
-            row_autologin,
-            row_blanking,
-            row_keyring,
-            keyring: kr,
-            row_visuals,
-            visuals: vis,
-            row_touch,
-            row_minimal,
-            row_keyboard,
-            row_fast_boot,
-            row_hw_overlay,
-            row_debloat,
-            debloat: db,
-            row_chromium,
-            chromium: ch,
-            discord: dc,
+            power,
+            power_check,
+            autologin,
+            blanking,
+            keyring,
+            visuals,
+            debloat,
+            chromium,
+            touch,
+            minimal: (mt, ms),
+            keyboard,
+            fast_boot,
+            hw_overlay,
+            discord,
         });
         let w = win.clone();
-        me.row_fast_boot.connect_activated(move |_| w.open_fast_boot_page());
+        b_kb.connect_clicked(move |_| w.open_keyboard_page());
         let w = win.clone();
-        me.row_hw_overlay.connect_activated(move |_| w.open_hw_overlay_page());
+        b_fast.connect_clicked(move |_| w.open_fast_boot_page());
         let w = win.clone();
-        row_adv.connect_activated(move |_| w.open_advanced_users_page());
+        b_hw.connect_clicked(move |_| w.open_hw_overlay_page());
+        let w = win.clone();
+        b_adv.connect_clicked(move |_| w.open_advanced_users_page());
         let m = me.clone();
         me.btn_apply_all.connect_clicked(move |_| m.on_apply_all());
         let m = me.clone();
-        me.row_autologin.connect_active_notify(move |r| {
+        me.autologin.connect_active_notify(move |r| {
             if m.updating.get() {
                 return;
             }
             power_toggle(&m, r.is_active(), true);
         });
         let m = me.clone();
-        me.row_blanking.connect_active_notify(move |r| {
+        me.blanking.connect_active_notify(move |r| {
             if m.updating.get() {
                 return;
             }
             power_toggle(&m, r.is_active(), false);
         });
         let m = me.clone();
-        me.keyring.button.connect_clicked(move |_| m.on_keyring());
+        me.keyring.btn.connect_clicked(move |_| m.on_keyring());
         let m = me.clone();
-        me.visuals.button.connect_clicked(move |b| {
+        me.visuals.btn.connect_clicked(move |b| {
             m.win.show_toast("Applying desktop visuals and organizing App Grid...");
             m.run_and_refresh(b, desktop::apply_desktop_visuals);
         });
         let m = me.clone();
-        me.row_touch.connect_active_notify(move |r| {
+        me.touch.connect_active_notify(move |r| {
             if m.updating.get() {
                 return;
             }
@@ -295,7 +390,7 @@ impl SystemView {
             m.clone().refresh();
         });
         let m = me.clone();
-        me.row_minimal.connect_active_notify(move |r| {
+        me.minimal.1.connect_active_notify(move |r| {
             if m.updating.get() {
                 return;
             }
@@ -304,9 +399,7 @@ impl SystemView {
             m.clone().refresh();
         });
         let m = me.clone();
-        me.row_keyboard.connect_activated(move |_| m.win.open_keyboard_page());
-        let m = me.clone();
-        me.debloat.button.connect_clicked(move |_| {
+        me.debloat.btn.connect_clicked(move |_| {
             let details = debloat::get_installed_bloatware_details(true);
             let m2 = m.clone();
             super::dialogs::debloat::present(
@@ -319,12 +412,12 @@ impl SystemView {
             );
         });
         let m = me.clone();
-        me.chromium.button.connect_clicked(move |b| {
+        me.chromium.btn.connect_clicked(move |b| {
             m.win.show_toast("Installing Chromium in background...");
             m.run_and_refresh(b, debloat::install_chromium);
         });
         let m = me.clone();
-        me.discord.button.connect_clicked(move |b| {
+        me.discord.btn.connect_clicked(move |b| {
             m.win.show_toast("Installing Discord in background...");
             m.run_and_refresh(b, debloat::install_discord);
         });
@@ -345,55 +438,71 @@ impl SystemView {
 
     fn show(&self, d: &Data) {
         let s = &d.status;
-        let all = s.profile_ok && s.autologin_ok && s.power_ok && d.keyring_blank && d.visuals_ok && d.bloat.is_empty() && d.chromium;
-        self.btn_apply_all.set_visible(!all);
-        self.lbl_profile.set_label(&tr(if s.profile_ok { "Active: Performance" } else { "Active: Default/Powersave" }));
-        self.row_autologin.set_active(s.autologin_ok);
-        self.row_blanking.set_active(s.power_ok);
+        // (done, name) of what Apply All covers
+        let essentials = [
+            (s.profile_ok, "Power Profile"),
+            (s.autologin_ok, "Automatic Login"),
+            (s.power_ok, "Display Always On"),
+            (d.keyring_blank, "Keyring Password"),
+            (d.visuals_ok, "Appearance and Theme"),
+            (d.bloat.is_empty(), "Remove Unused Apps"),
+            (d.chromium, "Chromium Web Browser"),
+        ];
+        let done = essentials.iter().filter(|e| e.0).count();
+        let missing: Vec<String> = essentials.iter().filter(|e| !e.0).map(|e| tr(e.1)).collect();
+        self.ring_val.set((done, essentials.len()));
+        self.ring.queue_draw();
+        if missing.is_empty() {
+            self.hero_title.set_label(&tr("All set"));
+            self.hero_sub.set_label(&tr("This PC is set up for Autodarts."));
+        } else {
+            self.hero_title.set_label(&tr(if missing.len() <= 2 { "Almost ready" } else { "Not set up yet" }));
+            self.hero_sub.set_label(&trf("Still to do: {list}.", &[("list", &missing.join(", "))]));
+        }
+        self.btn_apply_all.set_visible(!missing.is_empty());
+
+        self.power.set_sub(&tr(if s.profile_ok { "Active: Performance" } else { "Active: Default/Powersave" }));
+        self.power_check.set_visible(s.profile_ok);
+        self.autologin.set_active(s.autologin_ok);
+        self.blanking.set_active(s.power_ok);
         self.keyring_blank.set(d.keyring_blank);
-        if d.keyring_blank {
-            self.keyring.show_badge("Unlocked", "status-pill-running");
-            self.row_keyring.set_subtitle(&tr("Unlocked on boot."));
-        } else {
-            self.keyring.show_button("dialog-password-symbolic", &tr(if self.keyring_oo7 { "Set Up" } else { "Remove Password" }));
-            self.row_keyring.set_subtitle(&tr("Password required on boot."));
-        }
-        if d.visuals_ok {
-            self.visuals.show_badge("Applied", "status-pill-running");
-            self.row_visuals.set_subtitle(&tr("Dark theme and clean desktop active."));
-        } else {
-            self.visuals.show_button("preferences-desktop-wallpaper-symbolic", &tr("Apply Theme"));
-            self.row_visuals.set_subtitle(&tr("Dark theme and wallpaper need setup."));
-        }
-        self.row_touch.set_active(d.touch);
-        self.row_minimal.set_active(d.minimal.0);
-        self.row_minimal.set_subtitle(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
-        let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;
-        self.row_keyboard.set_subtitle(&esc(&super::keyboard_view::summarize_suit_keyboard(*kb_on, *kb_relogin, kb_cfg)));
-        let ((a, t), bt) = d.fast_boot;
-        self.row_fast_boot.set_subtitle(&esc(&summarize_fast_boot(a, t, bt)));
-        self.row_hw_overlay.set_subtitle(&esc(&summarize_hw_overlay(d.hw_overlay.0, &d.hw_overlay.1)));
+        self.keyring.set(
+            d.keyring_blank,
+            &tr(if d.keyring_blank { "Unlocked on boot." } else { "Password required on boot." }),
+            &tr(if self.keyring_oo7 { "Set Up" } else { "Remove Password" }),
+        );
+        self.visuals.set(
+            d.visuals_ok,
+            &tr(if d.visuals_ok { "Dark theme and clean desktop active." } else { "Dark theme and wallpaper need setup." }),
+            &tr("Apply Theme"),
+        );
         if d.bloat.is_empty() {
-            self.debloat.show_badge("Clean", "status-pill-running");
-            self.row_debloat.set_subtitle(&tr("No unused apps detected."));
+            self.debloat.set(true, &tr("No unused apps detected."), "");
         } else {
             let n = d.bloat.len();
-            self.debloat.show_button("user-trash-symbolic", &trf("Review ({count})", &[("count", &n)]));
             let sample = d.bloat.iter().take(3).map(|p| p.split('-').next().unwrap_or(p).to_string()).collect::<Vec<_>>().join(", ");
-            self.row_debloat.set_subtitle(&esc(&trf("{count} default packages installed ({sample}).", &[("count", &n), ("sample", &sample)])));
+            self.debloat.set(
+                false,
+                &trf("{count} default packages installed ({sample}).", &[("count", &n), ("sample", &sample)]),
+                &trf("Review ({count})", &[("count", &n)]),
+            );
         }
-        if d.chromium {
-            self.chromium.show_badge("Installed", "status-pill-running");
-            self.row_chromium.set_subtitle(&tr("Installed and ready for kiosk."));
-        } else {
-            self.chromium.show_button("software-update-available-symbolic", &tr("Install Chromium"));
-            self.row_chromium.set_subtitle(&tr("Required for board display and kiosk."));
-        }
-        if d.discord {
-            self.discord.show_badge("Installed", "status-pill-running");
-        } else {
-            self.discord.show_button("software-update-available-symbolic", &tr("Install Discord"));
-        }
+        self.chromium.set(
+            d.chromium,
+            &tr(if d.chromium { "Installed and ready for kiosk." } else { "Required for board display and kiosk." }),
+            &tr("Install"),
+        );
+        self.touch.set_active(d.touch);
+        self.minimal.1.set_active(d.minimal.0);
+        self.minimal.0.set_sub(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
+        let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;
+        self.keyboard.set_sub(&super::keyboard_view::summarize_suit_keyboard(*kb_on, *kb_relogin, kb_cfg));
+        let ((a, t), bt) = d.fast_boot;
+        self.fast_boot.set_sub(&summarize_fast_boot(a, t, bt));
+        self.hw_overlay.set_sub(&summarize_hw_overlay(d.hw_overlay.0, &d.hw_overlay.1));
+        self.discord.check.set_visible(d.discord);
+        self.discord.btn.set_visible(!d.discord);
+        self.discord.btn.set_label(&tr("Install"));
     }
 
     fn on_apply_all(self: &Rc<Self>) {
@@ -481,7 +590,7 @@ impl SystemView {
         ask(&self.win.window, d, move |r| match r {
             "reset" => {
                 m.win.show_toast("Removing keyring password in background...");
-                let b = m.keyring.button.clone();
+                let b = m.keyring.btn.clone();
                 m.run_and_refresh(&b, || keyring::reset_keyring_to_blank(None));
             }
             "seahorse" => m.open_seahorse_guide(),

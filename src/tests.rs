@@ -435,6 +435,25 @@ fn rotation_keeps_layout_connected() {
 }
 
 #[test]
+fn keep_dialog_pointer_stays_on_the_users_screen() {
+    use crate::core::display::{pointer_spot, primary_layout, rotated_layout, LogicalMonitor, MutterState};
+    let lm = |c: &str, x, y| LogicalMonitor { x, y, scale: 1.0, trans: 0, primary: c == "A", monitors: vec![c.into()] };
+    // A 1920x1080 left of B 1280x800
+    let st = MutterState { serial: 1, monitors: vec![test_monitor("A", "A", 1920, 1080), test_monitor("B", "B", 1280, 800)], logical: vec![lm("A", 0, 0), lm("B", 1920, 0)], logical_layout: true };
+    let turned = rotated_layout(&st, "A", 1).unwrap();
+    // the turned screen keeps its corner: the middle of its part in both turns
+    assert_eq!(pointer_spot(&st, "A", &turned), Some((540.0, 540.0)));
+    // B moves left to 1080: a spot on B both now (1920..3200) and after (1080..2360)
+    assert_eq!(pointer_spot(&st, "B", &turned), Some((220.0, 400.0)));
+    // nothing moves: the middle
+    assert_eq!(pointer_spot(&st, "B", &primary_layout(&st, "B").unwrap()), Some((640.0, 400.0)));
+    // a scale 2 screen takes its own pixels
+    let st2 = MutterState { logical: vec![LogicalMonitor { scale: 2.0, ..lm("A", 0, 0) }, lm("B", 0, 540)], ..st.clone() };
+    assert_eq!(pointer_spot(&st2, "A", &rotated_layout(&st2, "A", 3).unwrap()), Some((540.0, 540.0)));
+    assert_eq!(pointer_spot(&st, "C", &turned), None);
+}
+
+#[test]
 fn touchscreen_follows_its_display() {
     use crate::core::display::{output_of, tied_monitor};
     let mons = vec![test_monitor("DP-1", "ANMITE", 1920, 1200), test_monitor("HDMI-1", "Other", 1920, 1080)];
@@ -472,15 +491,16 @@ fn kiosk_screen_ids_and_pages() {
     assert_eq!(normalize_url("192.168.2.5/board"), "http://192.168.2.5/board");
     assert_eq!(normalize_url("  "), crate::core::kiosk_screens::DEFAULT_URL);
     assert_eq!(normalize_url("https://x.org/a"), "https://x.org/a");
-    assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Autodarts");
+    assert_eq!(page_label("https://play.autodarts.com/boards/1"), "Play Autodarts");
     let follow = crate::core::kiosk_screens::board_follow_url(" 11179e9c-be45-4c61-957e-b5f11ee70a5f ").unwrap();
     assert_eq!(follow, "https://play.autodarts.com/boards/11179e9c-be45-4c61-957e-b5f11ee70a5f/follow");
-    assert_eq!(page_label(&follow), "Autodarts board");
+    assert_eq!(page_label(&follow), "AD Follow Board");
     assert!(crate::core::kiosk_screens::board_follow_url("").is_none());
     assert!(crate::core::kiosk_screens::board_follow_url("x/../y").is_none());
     assert_eq!(page_label("http://autoglow.local:8080/"), "AutoGlow");
-    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AutoGlow Studio");
-    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AutoGlow Dashboard");
+    assert_eq!(page_label("http://localhost:8080/"), "AutoGlow");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AG Studio");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AG Dashboard");
     assert_eq!(page_label("https://www.youtube.com/watch?v=1"), "youtube.com");
 }
 
@@ -692,4 +712,100 @@ fn keyboard_summary_line() {
     let mut no_swipe = d.clone();
     no_swipe["edge_swipe"] = serde_json::json!(false);
     assert!(!summarize_suit_keyboard(true, false, &no_swipe).contains("swipe up"));
+}
+
+// ---- moving the old SUIT touch matrix setup to GNOME's touchscreen mapping ----
+
+fn legacy(json: &str) -> Vec<crate::core::display::LegacyScreen> {
+    crate::core::display::legacy_screens(&serde_json::from_str(json).unwrap())
+}
+
+fn touch(id: &str, name: &str, tied: bool) -> (String, String, bool) {
+    (id.into(), name.into(), tied)
+}
+
+#[test]
+fn legacy_rotation_config_reads_every_old_format() {
+    let s = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK ILITEK-TP"}, "HDMI-1": {"rotation": "left", "touch_device": "None"}, "DP-1": {"rotation": "2"}}"#);
+    let get = |c: &str| s.iter().find(|x| x.connector == c).unwrap().clone();
+    assert_eq!((get("DP-3").rotation, get("DP-3").touch.as_str()), (1, "ILITEK ILITEK-TP"));
+    assert_eq!((get("HDMI-1").rotation, get("HDMI-1").touch.as_str()), (3, ""));
+    assert_eq!((get("DP-1").rotation, get("DP-1").touch.as_str()), (2, ""));
+    assert!(legacy("null").is_empty());
+}
+
+#[test]
+fn legacy_touch_setup_moves_to_gnome_when_all_is_connected() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK_ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(1), &[touch("222a:0001", "ILITEK ILITEK-TP", false)]);
+    assert_eq!(p.ties, vec![("222a:0001".to_string(), "DP-3".to_string())]);
+    assert_eq!(p.replug, vec!["222a:0001".to_string()]);
+    assert!(p.turns.is_empty() && !p.wait);
+    // already tied in GNOME: keep that tie, still replug to drop the matrix
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(1), &[touch("222a:0001", "ILITEK ILITEK-TP", true)]);
+    assert!(p.ties.is_empty() && p.replug.len() == 1);
+}
+
+#[test]
+fn legacy_touch_setup_waits_for_an_unplugged_touchscreen() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 1, "touch_device": "ILITEK ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|_| Some(1), &[touch("0eef:0001", "eGalax Inc. Touch", false)]);
+    assert!(p.wait && p.ties.is_empty() && p.replug.is_empty());
+}
+
+#[test]
+fn legacy_touch_setup_turns_back_a_screen_gnome_lost() {
+    use crate::core::display::plan_legacy;
+    let old = legacy(r#"{"DP-3": {"rotation": 3, "touch_device": "None"}}"#);
+    let p = plan_legacy(&old, &|c| (c == "DP-3").then_some(0), &[]);
+    assert_eq!(p.turns, vec![("DP-3".to_string(), 3)]);
+    // its screen unplugged: nothing to turn, and the touchscreen is not tied to a screen that is not there
+    let old = legacy(r#"{"DP-3": {"rotation": 3, "touch_device": "ILITEK ILITEK-TP"}}"#);
+    let p = plan_legacy(&old, &|_| None, &[touch("222a:0001", "ILITEK ILITEK-TP", false)]);
+    assert!(p.turns.is_empty() && p.ties.is_empty() && !p.wait);
+    assert_eq!(p.replug.len(), 1);
+}
+
+#[test]
+fn autoglow_units_found_by_what_they_run() {
+    use crate::core::autoglow::unit_autoglow_folder as folder;
+    let home = std::env::temp_dir().join(format!("suit-agunits-{}", std::process::id()));
+    let dev = home.join("autoglow-dev");
+    std::fs::create_dir_all(dev.join("web")).unwrap();
+    std::fs::write(dev.join("autoglow"), "").unwrap();
+    let f = |t: &str| folder(t, &home);
+    assert_eq!(f("[Service]\nWorkingDirectory=%h/autoglow-dev\nExecStart=%h/autoglow-dev/autoglow\n"), Some(dev.clone()));
+    assert_eq!(f("[Service]\nExecStart=/bin/bash -c \"cd ~/autoglow-dev && ./autoglow\"\n"), Some(dev.clone()));
+    assert_eq!(f("[Service]\nWorkingDirectory=-~/autoglow-dev\nExecStart=/usr/bin/env python3 -m foo\n"), Some(dev.clone()));
+    // AutoGlow 1 / an old Python copy whose folder is gone
+    assert_eq!(f("[Service]\nExecStart=/usr/bin/python3 /opt/AutoGlow/server.py\n"), Some(std::path::PathBuf::from("/opt/AutoGlow")));
+    // The kiosk browser showing AutoGlow is not an AutoGlow
+    assert_eq!(f("[Service]\nExecStart=/usr/bin/chromium --app=http://localhost:8080 --user-data-dir=%h/.config/autoglow\n"), None);
+    assert_eq!(f("[Service]\nWorkingDirectory=%h\nExecStart=/usr/bin/python3 %h/tools/server.py\n"), None);
+    assert_eq!(f("[Unit]\nExecStart=%h/autoglow-dev/autoglow\n[Service]\nExecStart=/bin/true\n"), None);
+    std::fs::remove_dir_all(&home).ok();
+}
+
+#[test]
+fn old_autoglow_copies_expire_after_30_days() {
+    use crate::core::autoglow::old_copy_expired as expired;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+    assert!(!expired("autoglow-dev-2026-11-29", today));
+    assert!(!expired("autoglow-2026-10-30", today));
+    assert!(expired("autoglow-2026-10-29", today));
+    assert!(expired("autoglow-dev-2026-01-02-3", today));
+    assert!(!expired("something-else", today));
+}
+
+#[test]
+fn autoglow_folder_still_used_by_a_service() {
+    use crate::core::autoglow::unit_mentions;
+    let home = std::path::Path::new("/home/u");
+    let dev = home.join("autoglow-dev");
+    assert!(unit_mentions("ExecStart=/usr/bin/chromium --load-extension=%h/autoglow-dev/chrome_extension x", &dev, home));
+    assert!(unit_mentions("WorkingDirectory=~/autoglow-dev\n", &dev, home));
+    assert!(!unit_mentions("ExecStart=%h/autoglow-dev2/autoglow\n", &dev, home));
+    assert!(!unit_mentions("ExecStart=/usr/bin/chromium --user-data-dir=%h/.autoglow-browser\n", &dev, home));
 }
