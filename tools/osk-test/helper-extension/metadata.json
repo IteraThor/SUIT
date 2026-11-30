@@ -1,0 +1,7 @@
+{
+  "name": "SUIT keyboard test helper",
+  "description": "Test-only: unsafe mode and virtual input devices for the nested test session.",
+  "uuid": "osk-test-helper@suit",
+  "shell-version": ["51"],
+  "session-modes": ["user", "unlock-dialog"]
+}

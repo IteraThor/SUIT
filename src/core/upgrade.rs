@@ -222,6 +222,7 @@ fn suit_extensions() -> Vec<(&'static str, PathBuf, PathBuf)> {
         (d::EXTENSION_UUID, d::extension_source_dir(), d::user_extension_dir()),
         (d::HW_OVERLAY_UUID, d::hw_overlay_source_dir(), d::hw_overlay_user_dir()),
         (d::MINIMAL_DESKTOP_UUID, d::minimal_desktop_source_dir(), d::minimal_desktop_user_dir()),
+        (d::OSK_UUID, d::osk_source_dir(), d::osk_user_dir()),
     ]
 }
 

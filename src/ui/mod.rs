@@ -13,6 +13,7 @@ pub mod helpers;
 pub mod hw_overlay_view;
 pub mod inpage_controls_view;
 pub mod kiosk_screens_view;
+pub mod keyboard_view;
 pub mod kiosk_view;
 pub mod menu;
 pub mod page_art;
@@ -58,7 +59,19 @@ pub fn run_app(start: Option<fn(&Win)>) -> i32 {
         gtk::Window::set_default_icon_name("de.iterathor.suit.gtk");
         let first = w2.borrow().is_none();
         if first {
-            *w2.borrow_mut() = Some(Win::new(app));
+            let w = Win::new(app);
+            // `open-page` (a page name): what other programs use to show a page of a running SUIT,
+            // e.g. the SUIT keyboard's gear key opens "keyboard"
+            let open_page = gtk::gio::SimpleAction::new("open-page", Some(gtk::glib::VariantTy::STRING));
+            let w3 = w.clone();
+            open_page.connect_activate(move |_, p| {
+                if let Some(name) = p.and_then(|v| v.str()) {
+                    w3.present();
+                    w3.open_named_page(name);
+                }
+            });
+            app.add_action(&open_page);
+            *w2.borrow_mut() = Some(w);
         }
         let w = w2.borrow().as_ref().unwrap().clone();
         w.present();

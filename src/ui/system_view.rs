@@ -31,6 +31,7 @@ struct Data {
     visuals_ok: bool,
     touch: bool,
     minimal: (bool, bool),
+    keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
     hw_overlay: (bool, serde_json::Value),
 }
@@ -58,6 +59,7 @@ pub struct SystemView {
     visuals: BadgeOrButton,
     row_touch: adw::SwitchRow,
     row_minimal: adw::SwitchRow,
+    row_keyboard: adw::ActionRow,
     row_fast_boot: adw::ActionRow,
     row_hw_overlay: adw::ActionRow,
     row_debloat: adw::ActionRow,
@@ -90,6 +92,7 @@ impl Page for SystemView {
                 visuals_ok: desktop::get_visuals_status().all_ok,
                 touch: desktop::is_touch_scaling_enabled(),
                 minimal: (desktop::is_minimal_desktop_enabled(), desktop::minimal_desktop_needs_relogin()),
+                keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
                 hw_overlay: (desktop::is_hw_overlay_enabled(), desktop::get_hw_overlay_config()),
             },
@@ -193,6 +196,15 @@ impl SystemView {
             r.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             r
         };
+        // On/off and every keyboard setting live on its own page
+        let row_keyboard = super::helpers::action_row(&tr("SUIT Keyboard"), &tr("Checking..."));
+        row_keyboard.set_activatable(true);
+        let exp = gtk::Label::new(Some(&tr("EXPERIMENTAL")));
+        exp.add_css_class("status-pill-experimental");
+        exp.set_valign(gtk::Align::Center);
+        row_keyboard.add_suffix(&exp);
+        row_keyboard.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        gs.add(&row_keyboard);
         let row_fast_boot = nav_row("Fast Boot", "Pick boot-time tweaks one by one.");
         gx.add(&row_fast_boot);
         let row_hw_overlay = nav_row("Hardware Overlay", "Show CPU, temperature, RAM and camera FPS on the wallpaper.");
@@ -235,6 +247,7 @@ impl SystemView {
             visuals: vis,
             row_touch,
             row_minimal,
+            row_keyboard,
             row_fast_boot,
             row_hw_overlay,
             row_debloat,
@@ -290,6 +303,8 @@ impl SystemView {
             m.win.show_toast(&msg);
             m.clone().refresh();
         });
+        let m = me.clone();
+        me.row_keyboard.connect_activated(move |_| m.win.open_keyboard_page());
         let m = me.clone();
         me.debloat.button.connect_clicked(move |_| {
             let details = debloat::get_installed_bloatware_details(true);
@@ -353,6 +368,8 @@ impl SystemView {
         self.row_touch.set_active(d.touch);
         self.row_minimal.set_active(d.minimal.0);
         self.row_minimal.set_subtitle(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
+        let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;
+        self.row_keyboard.set_subtitle(&esc(&super::keyboard_view::summarize_suit_keyboard(*kb_on, *kb_relogin, kb_cfg)));
         let ((a, t), bt) = d.fast_boot;
         self.row_fast_boot.set_subtitle(&esc(&summarize_fast_boot(a, t, bt)));
         self.row_hw_overlay.set_subtitle(&esc(&summarize_hw_overlay(d.hw_overlay.0, &d.hw_overlay.1)));

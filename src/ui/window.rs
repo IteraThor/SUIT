@@ -114,11 +114,10 @@ impl Win {
         if std::env::var_os("SUIT_SMOKE_PAGES").is_some() {
             w.smoke_pages();
         }
-        // SUIT_OPEN_PAGE=camera_optimizer|camera_controls: open that page at start (testing without clicks)
-        match std::env::var("SUIT_OPEN_PAGE").as_deref() {
-            Ok("camera_optimizer") => w.open_camera_optimizer_page(),
-            Ok("camera_controls") => w.open_camera_controls_page(),
-            _ => {}
+        // SUIT_OPEN_PAGE=keyboard|system|camera_optimizer|camera_controls: open that page at start (the SUIT
+        // keyboard's gear key starts SUIT this way; also handy for testing without clicks)
+        if let Ok(name) = std::env::var("SUIT_OPEN_PAGE") {
+            w.open_named_page(&name);
         }
         w
     }
@@ -130,6 +129,7 @@ impl Win {
             ("system", |w| w.open_system_page()),
             ("fast_boot", |w| w.open_fast_boot_page()),
             ("hw_overlay", |w| w.open_hw_overlay_page()),
+            ("keyboard", |w| w.open_keyboard_page()),
             ("advanced_users", |w| w.open_advanced_users_page()),
             ("autodarts", |w| w.open_autodarts_page()),
             ("camera_tools", |w| w.open_camera_tools_page()),
@@ -533,6 +533,22 @@ impl Win {
     }
     pub fn open_hw_overlay_page(&self) {
         self.open("hw_overlay", super::hw_overlay_view::HwOverlayView::new);
+    }
+    pub fn open_keyboard_page(&self) {
+        self.open("keyboard", super::keyboard_view::KeyboardView::new);
+    }
+
+    /// A page by name, for SUIT_OPEN_PAGE and the `open-page` app action. Unknown names do nothing.
+    pub fn open_named_page(&self, name: &str) {
+        log::info!("Opening page {} on request", name);
+        match name {
+            "keyboard" => self.open_keyboard_page(),
+            "system" => self.open_system_page(),
+            "hw_overlay" => self.open_hw_overlay_page(),
+            "camera_optimizer" => self.open_camera_optimizer_page(),
+            "camera_controls" => self.open_camera_controls_page(),
+            _ => log::warn!("No page named {}", name),
+        }
     }
 
     /// Main menu hook: AutoGlow update badge.

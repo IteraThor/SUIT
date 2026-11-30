@@ -1,5 +1,5 @@
 //! Unit tests for the pure helpers ported from Python.
-use crate::core::{autodarts, power, util, wireless_screen as ws};
+use crate::core::{autodarts, desktop, power, util, wireless_screen as ws};
 use crate::core::hbvcal::{autocal, models, oneclick, profiles, settings::{self, Settings}};
 
 #[test]
@@ -594,4 +594,102 @@ fn kiosk_screens_follow_their_display_and_primary_is_main() {
     assert_eq!(pick_master(&none, &[]).as_deref(), Some("DP-1"));
     assert_eq!(pick_master(&st, &["HDMI-9".into()]).as_deref(), Some("DP-2"));
     assert_eq!(pick_master(&st, &[]).as_deref(), Some("DP-2"));
+}
+
+#[test]
+fn extension_install_copies_subfolders() {
+    // The keyboard extension keeps its icons in a subfolder
+    let base = std::env::temp_dir().join(format!("suit-ext-install-{}", std::process::id()));
+    let (src, dest) = (base.join("src"), base.join("dest"));
+    std::fs::create_dir_all(src.join("icons")).unwrap();
+    std::fs::write(src.join("extension.js"), "x").unwrap();
+    std::fs::write(src.join("icons/a-symbolic.svg"), "<svg/>").unwrap();
+    assert!(desktop::install_extension_files(&src, &dest));
+    assert_eq!(std::fs::read_to_string(dest.join("icons/a-symbolic.svg")).unwrap(), "<svg/>");
+    assert!(!desktop::install_extension_files(&src, &dest), "nothing changed the second time");
+    std::fs::write(src.join("icons/a-symbolic.svg"), "<svg></svg>").unwrap();
+    assert!(desktop::install_extension_files(&src, &dest));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn bundled_keyboard_extension_is_complete() {
+    let dir = desktop::osk_source_dir();
+    for f in ["metadata.json", "extension.js", "keyboard.js", "model.js", "emitter.js", "settings.js", "swipe.js", "glide.js", "pc.js", "snippets.js", "stylesheet.css"] {
+        assert!(dir.join(f).is_file(), "missing {f}");
+    }
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("metadata.json")).unwrap()).unwrap();
+    assert_eq!(meta["uuid"], desktop::OSK_UUID);
+    // every icon the keyboard asks for is bundled
+    let js: String = ["keyboard.js", "pc.js", "snippets.js"].iter().map(|f| std::fs::read_to_string(dir.join(f)).unwrap()).collect();
+    for name in regex::Regex::new(r"'(osk-[a-z-]+)'").unwrap().captures_iter(&js) {
+        assert!(dir.join("icons").join(format!("{}-symbolic.svg", &name[1])).is_file(), "missing icon {}", &name[1]);
+    }
+}
+
+#[test]
+fn keyboard_settings_normalize() {
+    use serde_json::json;
+    let d = desktop::osk_defaults();
+    assert_eq!(desktop::normalize_osk_settings(&serde_json::Value::Null), d);
+    assert_eq!(desktop::normalize_osk_settings(&json!([1, 2])), d);
+    let n = desktop::normalize_osk_settings(&json!({
+        "height": 999, "float_width": 10.4, "number_row": "yes", "key_style": "round", "long_press": "long",
+        "layouts": ["de", "xx"], "monitor": "DP-3", "glide": false, "unknown": 1
+    }));
+    assert_eq!(n["height"], 150);
+    assert_eq!(n["float_width"], 60);
+    assert_eq!(n["number_row"], false, "a bad value is the default");
+    assert_eq!(n["key_style"], "tiles");
+    assert_eq!(n["long_press"], "long");
+    assert_eq!(n["layouts"], json!(["de"]));
+    assert_eq!(n["monitor"], "DP-3");
+    assert_eq!(n["glide"], false);
+    assert!(n.get("unknown").is_none());
+    assert_eq!(desktop::normalize_osk_settings(&json!({"layouts": ["xx"]}))["layouts"], json!(["en", "de"]));
+    // the same names and defaults as the keyboard's own settings.js
+    let js = std::fs::read_to_string(desktop::osk_source_dir().join("settings.js")).unwrap();
+    for (k, v) in d.as_object().unwrap() {
+        let js_value = match v {
+            serde_json::Value::String(s) => format!("'{s}'"),
+            serde_json::Value::Array(a) => format!("[{}]", a.iter().map(|x| format!("'{}'", x.as_str().unwrap())).collect::<Vec<_>>().join(", ")),
+            other => other.to_string(),
+        };
+        assert!(js.contains(&format!("    {k}: {js_value},")), "settings.js default of {k} is not {js_value}");
+    }
+}
+
+#[test]
+fn keyboard_snippets_normalize() {
+    use serde_json::json;
+    let n = |v: serde_json::Value| desktop::normalize_osk_settings(&json!({ "snippets": v }))["snippets"].clone();
+    assert_eq!(desktop::osk_defaults()["snippets"], json!([]));
+    assert_eq!(n(json!("x")), json!([]));
+    assert_eq!(
+        n(json!([{"text": "ls -la", "enter": true}, {"name": "x"}, {"text": "  "}, 5, {"name": " Wi-Fi\n", "text": "nmcli\tdev\r\n", "enter": "yes"}])),
+        json!([{"name": "", "text": "ls -la", "enter": true}, {"name": "Wi-Fi", "text": "nmclidev", "enter": false}])
+    );
+    let long = "é".repeat(2000);
+    let one = n(json!([{ "name": long, "text": long }]));
+    assert_eq!(one[0]["name"].as_str().unwrap().chars().count(), desktop::OSK_SNIPPET_NAME_MAX);
+    assert_eq!(one[0]["text"].as_str().unwrap().chars().count(), desktop::OSK_SNIPPET_TEXT_MAX);
+    let many: Vec<_> = (0..60).map(|i| json!({ "text": format!("t{i}") })).collect();
+    assert_eq!(n(json!(many)).as_array().unwrap().len(), desktop::OSK_SNIPPETS_MAX);
+    // the same limits as the keyboard's snippets.js
+    let js = std::fs::read_to_string(desktop::osk_source_dir().join("snippets.js")).unwrap();
+    for (name, v) in [("MAX_SNIPPETS", desktop::OSK_SNIPPETS_MAX), ("MAX_NAME", desktop::OSK_SNIPPET_NAME_MAX), ("MAX_TEXT", desktop::OSK_SNIPPET_TEXT_MAX)] {
+        assert!(js.contains(&format!("export const {name} = {v};")), "snippets.js {name} is not {v}");
+    }
+}
+
+#[test]
+fn keyboard_summary_line() {
+    use crate::ui::keyboard_view::summarize_suit_keyboard;
+    let d = desktop::osk_defaults();
+    assert!(summarize_suit_keyboard(false, false, &d).starts_with("Off"));
+    assert!(summarize_suit_keyboard(true, true, &d).contains("Log out"));
+    assert!(summarize_suit_keyboard(true, false, &d).contains("swipe up"));
+    let mut no_swipe = d.clone();
+    no_swipe["edge_swipe"] = serde_json::json!(false);
+    assert!(!summarize_suit_keyboard(true, false, &no_swipe).contains("swipe up"));
 }

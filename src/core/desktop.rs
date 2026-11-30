@@ -1,5 +1,5 @@
 //! Desktop tweaks: touch scaling, SUIT GNOME Shell extensions (touch scaling, hardware overlay, minimal
-//! desktop), wallpaper, dark mode and the app grid.
+//! desktop, on-screen keyboard), wallpaper, dark mode and the app grid.
 use super::i18n::trf;
 use super::util::{fmt_strv, gsettings_get, gsettings_set, home, parse_strv, project_dir, run, run_cmd};
 use serde_json::{json, Map, Value};
@@ -10,6 +10,7 @@ pub const EXTENSION_UUID: &str = "touch-scaling@suit";
 pub const HW_OVERLAY_UUID: &str = "hw-overlay@suit";
 pub const MINIMAL_DESKTOP_UUID: &str = "minimal-desktop@suit";
 pub const KIOSK_SCREENS_UUID: &str = "kiosk-screens@suit";
+pub const OSK_UUID: &str = "osk@suit";
 
 pub const HW_OVERLAY_METRICS: [&str; 14] = [
     "cpu", "temp", "ram", "gpu", "disk", "net", "ip_local", "ip_tailscale", "load", "uptime", "ad_state", "ad_fps", "ad_cams", "ad_proc",
@@ -61,6 +62,16 @@ pub fn kiosk_screens_source_dir() -> PathBuf {
 }
 pub fn kiosk_screens_user_dir() -> PathBuf {
     ext_dir(KIOSK_SCREENS_UUID)
+}
+pub fn osk_source_dir() -> PathBuf {
+    asset("osk_extension")
+}
+pub fn osk_user_dir() -> PathBuf {
+    ext_dir(OSK_UUID)
+}
+/// Watched by the keyboard extension, which resizes live on every save
+pub fn osk_config_path() -> PathBuf {
+    home().join(".config/suit/osk.json")
 }
 pub fn gtk4_css_path() -> PathBuf {
     home().join(".config/gtk-4.0/gtk.css")
@@ -205,12 +216,28 @@ fn set_enabled_extensions(v: &[String]) {
 /// Copy a bundled shell extension into the user extension folder without enabling it. GNOME Shell on Wayland
 /// only discovers extension folders at login, so SUIT installs the files ahead of time. True when files changed.
 pub fn install_extension_files(src: &Path, dest: &Path) -> bool {
+    let changed = copy_tree(src, dest);
+    if changed {
+        log::info!("Shell extension files installed to {}", dest.display());
+    }
+    changed
+}
+
+/// Copies changed files from `src` into `dest`, subfolders too. True when anything changed.
+fn copy_tree(src: &Path, dest: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir(src) else { return false };
     let _ = std::fs::create_dir_all(dest);
     let mut changed = false;
-    for f in rd.flatten().map(|e| e.path()).filter(|p| p.is_file()) {
+    for f in rd.flatten().map(|e| e.path()) {
         let name = f.file_name().unwrap();
         let target = dest.join(name);
+        if f.is_dir() {
+            changed |= copy_tree(&f, &target);
+            continue;
+        }
+        if !f.is_file() {
+            continue;
+        }
         if name == "metadata.json" && target.exists() {
             if let Some(data) = merged_metadata(&f, &target) {
                 if std::fs::read(&target).ok().as_deref() != Some(&data[..]) {
@@ -224,9 +251,6 @@ pub fn install_extension_files(src: &Path, dest: &Path) -> bool {
             let _ = std::fs::copy(&f, &target);
             changed = true;
         }
-    }
-    if changed {
-        log::info!("Shell extension files installed to {}", dest.display());
     }
     changed
 }
@@ -254,6 +278,7 @@ pub fn install_suit_extensions() -> anyhow::Result<()> {
     install_hw_overlay_files();
     install_minimal_desktop_files();
     install_extension_files(&kiosk_screens_source_dir(), &kiosk_screens_user_dir());
+    install_extension_files(&osk_source_dir(), &osk_user_dir());
     Ok(())
 }
 
@@ -377,6 +402,168 @@ pub fn set_minimal_desktop(enabled: bool) -> (bool, String) {
         "failed" => (false, "Minimal desktop failed to start. Check the GNOME Shell log.".into()),
         _ => (true, "Minimal desktop installed. Log out and back in once to apply it.".into()),
     }
+}
+
+/// True when the switch is on but the running shell has not loaded the keyboard yet, or runs older files.
+pub fn suit_keyboard_needs_relogin() -> bool {
+    let d = osk_user_dir();
+    if is_extension_enabled(OSK_UUID, &d) && !is_extension_loaded(OSK_UUID) {
+        return true;
+    }
+    extension_needs_relogin(OSK_UUID, &d)
+}
+
+pub fn is_suit_keyboard_enabled() -> bool {
+    is_extension_enabled(OSK_UUID, &osk_user_dir())
+}
+
+/// Switch SUIT's own on-screen keyboard on or off. Off, GNOME's keyboard is back.
+pub fn set_suit_keyboard(enabled: bool) -> (bool, String) {
+    if !enabled {
+        disable_extension(OSK_UUID);
+        return (true, "SUIT keyboard turned off.".into());
+    }
+    match enable_extension(OSK_UUID, &osk_source_dir(), &osk_user_dir()) {
+        "active" => (true, "SUIT keyboard turned on. Tap a text field to try it.".into()),
+        "failed" => (false, "SUIT keyboard failed to start. Check the GNOME Shell log.".into()),
+        _ => (true, "SUIT keyboard installed. Log out and back in once to use it.".into()),
+    }
+}
+
+// Keyboard settings in osk.json: names, ranges and defaults match the extension's settings.js,
+// which reads the file again on every save, so each change shows on the keyboard at once.
+
+/// Height and floating width, in percent of the standard size
+pub const OSK_PERCENT_MIN: i64 = 60;
+pub const OSK_PERCENT_MAX: i64 = 150;
+/// Languages the keyboard has (id, name in its own language)
+pub const OSK_LAYOUTS: [(&str, &str); 2] = [("en", "English"), ("de", "Deutsch")];
+pub const OSK_LONG_PRESS: [&str; 3] = ["short", "medium", "long"];
+pub const OSK_KEY_STYLES: [&str; 2] = ["tiles", "flat"];
+/// Snippets (saved texts the keyboard types with one tap): at most this many, names and texts cut to
+/// these lengths in characters (as in the extension's snippets.js)
+pub const OSK_SNIPPETS_MAX: usize = 50;
+pub const OSK_SNIPPET_NAME_MAX: usize = 40;
+pub const OSK_SNIPPET_TEXT_MAX: usize = 1000;
+
+pub fn osk_defaults() -> Value {
+    json!({
+        "number_row": false,
+        "symbol_hints": false,
+        "key_style": "tiles",
+        "technician": true,
+        "layouts": ["en", "de"],
+        "height": 100,
+        "float_width": 100,
+        "lift_window": true,
+        "monitor": "",
+        "edge_swipe": true,
+        "lock_screen": true,
+        "glide": true,
+        "suggestions": true,
+        "autocorrect": true,
+        "auto_caps": true,
+        "preview": true,
+        "long_press": "medium",
+        "space_cursor": true,
+        "backspace_words": true,
+        "snippets": [],
+    })
+}
+
+/// The snippets from whatever the file held: `{name, text, enter}` each, one line (control characters
+/// dropped), text not blank, lengths and count capped. Anything else is left out.
+pub fn normalize_osk_snippets(v: &Value) -> Value {
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>();
+    let mut out = vec![];
+    for item in v.as_array().into_iter().flatten() {
+        if out.len() >= OSK_SNIPPETS_MAX {
+            break;
+        }
+        let Some(text) = item.get("text").and_then(Value::as_str) else { continue };
+        let text: String = clean(text).chars().take(OSK_SNIPPET_TEXT_MAX).collect();
+        if text.trim().is_empty() {
+            continue;
+        }
+        let name: String = item.get("name").and_then(Value::as_str).map(|n| clean(n).trim().chars().take(OSK_SNIPPET_NAME_MAX).collect()).unwrap_or_default();
+        out.push(json!({"name": name, "text": text, "enter": item.get("enter").and_then(Value::as_bool) == Some(true)}));
+    }
+    json!(out)
+}
+
+/// Defaults with every valid value from `raw` laid over them; unknown or bad values are dropped.
+pub fn normalize_osk_settings(raw: &Value) -> Value {
+    let mut cfg = osk_defaults();
+    let Some(r) = raw.as_object() else { return cfg };
+    for (k, d) in cfg.as_object_mut().unwrap().iter_mut() {
+        let Some(v) = r.get(k) else { continue };
+        let ok = match k.as_str() {
+            "height" | "float_width" => {
+                if let Some(n) = v.as_f64().filter(|n| n.is_finite()) {
+                    *d = json!((n.round() as i64).clamp(OSK_PERCENT_MIN, OSK_PERCENT_MAX));
+                }
+                false
+            }
+            "layouts" => {
+                let wanted = |id: &str| v.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(id)));
+                let l: Vec<&str> = OSK_LAYOUTS.iter().map(|(id, _)| *id).filter(|id| wanted(id)).collect();
+                if !l.is_empty() {
+                    *d = json!(l);
+                }
+                false
+            }
+            "key_style" => v.as_str().is_some_and(|s| OSK_KEY_STYLES.contains(&s)),
+            "long_press" => v.as_str().is_some_and(|s| OSK_LONG_PRESS.contains(&s)),
+            "monitor" => v.as_str().is_some_and(|s| s.len() < 64),
+            "snippets" => {
+                *d = normalize_osk_snippets(v);
+                false
+            }
+            _ => v.is_boolean(),
+        };
+        if ok {
+            *d = v.clone();
+        }
+    }
+    cfg
+}
+
+pub fn get_osk_settings() -> Value {
+    normalize_osk_settings(&super::util::read_json(osk_config_path()).unwrap_or(Value::Null))
+}
+
+/// Saves one keyboard setting (atomically, the others kept) and returns all of them as saved.
+pub fn set_osk_setting(key: &str, value: Value) -> Value {
+    let mut cfg = get_osk_settings();
+    cfg[key] = value;
+    save_osk_settings(&cfg)
+}
+
+/// Every keyboard setting back to its default.
+pub fn reset_osk_settings() -> Value {
+    save_osk_settings(&osk_defaults())
+}
+
+fn save_osk_settings(cfg: &Value) -> Value {
+    let cfg = normalize_osk_settings(cfg);
+    let s = serde_json::to_string_pretty(&cfg).unwrap() + "\n";
+    if let Err(e) = super::util::write_atomic(osk_config_path(), s.as_bytes()) {
+        log::error!("Failed saving keyboard settings: {}", e);
+    }
+    cfg
+}
+
+/// Screens the keyboard can be kept on: (connector, name), e.g. ("DP-3", "HKC 27\" (DP-3)").
+pub fn osk_screens() -> Vec<(String, String)> {
+    let Some(st) = super::display::get_current_mutter_state(1) else { return vec![] };
+    st.monitors
+        .iter()
+        .map(|m| {
+            let name = super::kiosk_screens::short_name(m);
+            let label = if name.is_empty() { m.connector.clone() } else { format!("{} ({})", name, m.connector) };
+            (m.connector.clone(), label)
+        })
+        .collect()
 }
 
 /// Defaults with every valid value from `raw` laid over them; unknown or bad values are dropped.

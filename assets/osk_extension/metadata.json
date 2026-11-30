@@ -1,0 +1,13 @@
+{
+  "name": "SUIT Keyboard",
+  "description": "A Gboard-style on-screen keyboard for touchscreens: key previews, long-press accents, space-bar cursor control, number pads, English and German layouts, and a floating mode.",
+  "uuid": "osk@suit",
+  "shell-version": [
+    "51"
+  ],
+  "session-modes": [
+    "user",
+    "unlock-dialog"
+  ],
+  "version": 1
+}
