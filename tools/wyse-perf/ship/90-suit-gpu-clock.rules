@@ -1,0 +1,2 @@
+# SUIT Power Profile: Intel GPUs work at their top clock (they still sleep when idle)
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTR{gt_RP0_freq_mhz}=="?*", ATTR{gt_min_freq_mhz}="%s{gt_RP0_freq_mhz}"

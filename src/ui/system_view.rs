@@ -6,7 +6,7 @@ use super::helpers::{alert, ask, check_badge, grid_add, label, light_button, nav
 use super::hw_overlay_view::summarize_hw_overlay;
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
-use crate::core::{boot, debloat, desktop, keyring, power, system, util};
+use crate::core::{boot, debloat, desktop, keyring, performance, power, system, util};
 use adw::prelude::*;
 use gtk::cairo;
 use std::cell::Cell;
@@ -25,6 +25,21 @@ pub fn summarize_minimal_desktop(enabled: bool, relogin: bool) -> String {
     })
 }
 
+/// One-line state for the Performance Tweaks switch.
+pub fn summarize_performance(s: &performance::Status) -> String {
+    tr(if s.all() && s.restart_browser {
+        "On. Restart the browser once to finish."
+    } else if s.all() {
+        "On. Faster touch response and disk reads."
+    } else if s.some {
+        "Partly on. Turn on to apply the rest."
+    } else if s.wyse_5070 {
+        "Off. Recommended for this Wyse 5070."
+    } else {
+        "Off. Faster touch response and disk reads."
+    })
+}
+
 struct Data {
     status: power::Step1Status,
     keyring_blank: bool,
@@ -33,6 +48,7 @@ struct Data {
     discord: bool,
     visuals_ok: bool,
     touch: bool,
+    perf: performance::Status,
     minimal: (bool, bool),
     keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
@@ -138,6 +154,7 @@ pub struct SystemView {
     debloat: Fix,
     chromium: Fix,
     touch: gtk::Switch,
+    perf: (Tile, gtk::Switch),
     minimal: (Tile, gtk::Switch),
     keyboard: Tile,
     fast_boot: Tile,
@@ -167,6 +184,7 @@ impl Page for SystemView {
                 discord: debloat::is_discord_installed(),
                 visuals_ok: desktop::get_visuals_status().all_ok,
                 touch: desktop::is_touch_scaling_enabled(),
+                perf: performance::get_status(),
                 minimal: (desktop::is_minimal_desktop_enabled(), desktop::minimal_desktop_needs_relogin()),
                 keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
@@ -300,6 +318,8 @@ impl SystemView {
         let gx = tile_grid();
         let (tt, touch) = switch_tile("touch-hand-symbolic", "Touchscreen Tweaks", "Enlarge top bar, controls, and keyboard.");
         grid_add(&gx, &tt.root);
+        let (pt, perf) = switch_tile("system-run-symbolic", "Performance Tweaks", "Checking...");
+        grid_add(&gx, &pt.root);
         let (b_fast, fast_boot) = nav_tile("thunderbolt-symbolic", &tr("Fast Boot"));
         grid_add(&gx, &b_fast);
         let (b_hw, hw_overlay) = nav_tile("preferences-desktop-wallpaper-symbolic", &tr("Hardware Overlay"));
@@ -338,6 +358,7 @@ impl SystemView {
             debloat,
             chromium,
             touch,
+            perf: (pt, perf),
             minimal: (mt, ms),
             keyboard,
             fast_boot,
@@ -385,6 +406,22 @@ impl SystemView {
             let (_, msg) = desktop::set_touch_scaling(r.is_active(), 1.2);
             m.win.show_toast(&msg);
             m.clone().refresh();
+        });
+        let m = me.clone();
+        me.perf.1.connect_active_notify(move |r| {
+            if m.updating.get() {
+                return;
+            }
+            r.set_sensitive(false);
+            let (m, r, on) = (m.clone(), r.clone(), r.is_active());
+            run_async(
+                move || performance::set_performance_tweaks(on),
+                move |(_, msg)| {
+                    r.set_sensitive(true);
+                    m.win.show_toast(&msg);
+                    m.clone().refresh();
+                },
+            );
         });
         let m = me.clone();
         me.minimal.1.connect_active_notify(move |r| {
@@ -493,6 +530,8 @@ impl SystemView {
             &tr("Install"),
         );
         self.touch.set_active(d.touch);
+        self.perf.1.set_active(d.perf.all());
+        self.perf.0.set_sub(&summarize_performance(&d.perf));
         self.minimal.1.set_active(d.minimal.0);
         self.minimal.0.set_sub(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
         let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;

@@ -1,5 +1,5 @@
 //! Unit tests for the pure helpers ported from Python.
-use crate::core::{autodarts, desktop, power, util, wireless_screen as ws};
+use crate::core::{autodarts, desktop, performance, power, util, wireless_screen as ws};
 use crate::core::hbvcal::{autocal, models, oneclick, profiles, settings::{self, Settings}};
 
 #[test]
@@ -845,4 +845,38 @@ fn autoglow_bridges_in_browser_prefs() {
 
     let p: serde_json::Value = serde_json::from_str(&remove_policy(&["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()])).unwrap();
     assert_eq!(p["ExtensionSettings"]["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]["installation_mode"], "removed");
+}
+
+#[test]
+fn performance_chromium_block_strips_cleanly() {
+    let (s, e) = (performance::CHROMIUM_MARKER_START, performance::CHROMIUM_MARKER_END);
+    let conf = format!("CHROMIUM_FLAGS=\"--enable-x\"\n\n# >>> SUIT Autodarts In-Page Controls >>>\nCHROMIUM_FLAGS+=\" --load-extension=/a\"\n# <<< SUIT Autodarts In-Page Controls <<<\n\n{s}\n_suit_scale=1.2\nunset _suit_scale\n{e}\n");
+    let out = performance::strip_marked(&conf, s, e);
+    assert_eq!(out, "CHROMIUM_FLAGS=\"--enable-x\"\n\n# >>> SUIT Autodarts In-Page Controls >>>\nCHROMIUM_FLAGS+=\" --load-extension=/a\"\n# <<< SUIT Autodarts In-Page Controls <<<\n");
+    // nothing to strip: unchanged apart from the final newline
+    assert_eq!(performance::strip_marked("A=1\n", s, e), "A=1\n");
+}
+
+#[test]
+fn performance_reads_chromium_scale_flag() {
+    let b = "/usr/lib64/chromium-browser/chromium-browser";
+    let flag = |c: String| performance::chromium_scale_flag(c.as_bytes());
+    // as Chromium shows itself in /proc: one space-separated string
+    assert_eq!(flag(format!("{b} --enable-features=X --no-first-run https://play.autodarts.com/\0")), Some(false));
+    assert_eq!(flag(format!("{b} --force-device-scale-factor=1.2 --kiosk\0")), Some(true));
+    assert_eq!(flag(format!("{b}\0--force-device-scale-factor=1.2\0")), Some(true));
+    assert_eq!(flag(format!("{b} --type=renderer --force-device-scale-factor=1.2\0")), None);
+    assert_eq!(flag("/usr/bin/chromium-browser-helper\0".into()), None);
+    assert_eq!(flag(String::new()), None);
+}
+
+#[test]
+fn performance_io_devices_match_fedora_rule() {
+    // KERNEL=="mmcblk*[0-9]|msblk*[0-9]|mspblk*[0-9]|sd*[!0-9]|sr*" in 60-block-scheduler.rules
+    for d in ["mmcblk0", "mmcblk0boot0", "sda", "sdb", "sr0", "msblk1", "mspblk0"] {
+        assert!(performance::is_bfq_default_disk(d), "{d}");
+    }
+    for d in ["nvme0n1", "zram0", "loop0", "sda1", "mmcblk", "dm-0", "sd"] {
+        assert!(!performance::is_bfq_default_disk(d), "{d}");
+    }
 }

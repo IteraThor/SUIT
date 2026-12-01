@@ -15,6 +15,7 @@ pub mod cvx;
 pub mod http;
 pub mod camera_focus;
 pub mod debloat;
+pub mod performance;
 pub mod desktop;
 pub mod display;
 pub mod kiosk;

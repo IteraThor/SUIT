@@ -1,0 +1,22 @@
+#!/bin/bash
+# Snapshot of every setting a tweak might touch.
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus
+echo "cmdline: $(cat /proc/cmdline)"
+echo "tuned: $(cat /etc/tuned/active_profile 2>/dev/null)"
+echo "governor: $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor) min=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq) max=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq) no_turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null)"
+echo "cstates disabled: $(for s in /sys/devices/system/cpu/cpu0/cpuidle/state*; do [ "$(cat $s/disable)" = 1 ] && printf '%s ' "$(cat $s/name)"; done)"
+echo "gpu: min=$(cat /sys/class/drm/card1/gt_min_freq_mhz) max=$(cat /sys/class/drm/card1/gt_max_freq_mhz) boost=$(cat /sys/class/drm/card1/gt_boost_freq_mhz)"
+echo "preempt: $(sudo -n cat /sys/kernel/debug/sched/preempt 2>/dev/null) base_slice_ns: $(sudo -n cat /sys/kernel/debug/sched/base_slice_ns 2>/dev/null)"
+echo "rapl: PL1=$(sudo -n cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw) PL2=$(sudo -n cat /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw)"
+echo "thp: $(cat /sys/kernel/mm/transparent_hugepage/enabled) defrag: $(cat /sys/kernel/mm/transparent_hugepage/defrag)"
+echo "zram: $(cat /sys/block/zram0/comp_algorithm 2>/dev/null) disksize=$(cat /sys/block/zram0/disksize 2>/dev/null)"
+echo "sysctl: $(sysctl -n vm.swappiness vm.dirty_ratio vm.dirty_background_ratio vm.vfs_cache_pressure vm.page-cluster kernel.sched_autogroup_enabled | tr '\n' ' ')"
+echo "mmc sched: $(cat /sys/block/mmcblk0/queue/scheduler) read_ahead_kb=$(cat /sys/block/mmcblk0/queue/read_ahead_kb)"
+echo "mitigations: $(grep -h . /sys/devices/system/cpu/vulnerabilities/* | sort | uniq -c | tr '\n' ';')"
+echo "services: $(systemctl list-units --type=service --state=running --no-legend | awk '{print $1}' | tr '\n' ' ')"
+echo "user services: $(systemctl --user list-units --type=service --state=running --no-legend | awk '{print $1}' | tr '\n' ' ')"
+echo "animations: $(gsettings get org.gnome.desktop.interface enable-animations)"
+echo "chromium.conf: $(grep -v '^#' /etc/chromium/chromium.conf | md5sum | cut -c1-8) extra=${WYSE_CHROME_FLAGS:-}"
+echo "mutter env: $(tr '\0' '\n' < /proc/$(pgrep -x gnome-shell)/environ | grep -E '^MUTTER|^CLUTTER|^COGL' | tr '\n' ' ')"
+echo "mem: $(grep -E 'MemTotal|MemAvailable|SwapFree' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"
+echo "va drivers: $(ls /usr/lib64/dri-nonfree/ /usr/lib64/dri-freeworld/ 2>/dev/null | tr '\n' ' ')"

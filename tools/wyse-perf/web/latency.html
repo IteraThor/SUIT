@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>latency</title>
+<style>html,body{margin:0;height:100%;background:#2040d0;touch-action:none}body.b{background:#d03020}</style></head>
+<body><script>
+window.log = []; let n = 0;
+addEventListener('pointerdown', e => { n++; document.body.className = n % 2 ? 'b' : ''; log.push({ts: e.timeStamp, h: performance.now()}); });
+</script></body></html>
