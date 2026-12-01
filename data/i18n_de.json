@@ -1526,7 +1526,7 @@
  "On. Restart the browser once to finish.": "An. Zum Abschluss den Browser einmal neu starten.",
  "On. Faster touch response and disk reads.": "An. Schnellere Touch-Reaktion und Datenträgerzugriffe.",
  "Partly on. Turn on to apply the rest.": "Teilweise an. Einschalten, um den Rest zu übernehmen.",
- "Off. Recommended for this Wyse 5070.": "Aus. Empfohlen für diesen Wyse 5070.",
+ "Off. Recommended for this {pc}.": "Aus. Empfohlen für diesen {pc}.",
  "Off. Faster touch response and disk reads.": "Aus. Schnellere Touch-Reaktion und Datenträgerzugriffe.",
  "browser window size": "Größe des Browserfensters",
  "CPU wake-up": "Aufwachen der CPU",

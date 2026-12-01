@@ -10,6 +10,11 @@ KEYS = {c: (1025 + 66.4 * i, 467) for i, c in enumerate('qwertyuiop')}
 KEYS.update({c: (1057 + 66.4 * i, 549) for i, c in enumerate('asdfghjkl')})
 KEYS.update({c: (1124 + 66.4 * i, 631) for i, c in enumerate('zxcvbnm')})
 KEYS[' '] = (1356, 712)
+if os.environ.get('OSK_KEYS') == 'docked-1080':  # EliteDesk: docked keyboard (height 105 %), English, 1920x1080
+    KEYS = {c: (195 + 169.9 * i, 799) for i, c in enumerate('qwertyuiop')}
+    KEYS.update({c: (280 + 170 * i, 876) for i, c in enumerate('asdfghjkl')})
+    KEYS.update({c: (450 + 169.8 * i, 953) for i, c in enumerate('zxcvbnm')})
+    KEYS[' '] = (1044, 1030)
 ENTRY, HIDE = (1000, 105), (150, 105)
 TEXT = os.environ.get('TEXT', 'the quick brown fox jumps over the lazy dog ') * 2
 out = '/tmp/wyseperf-osk.jsonl'

@@ -27,14 +27,15 @@ pub fn summarize_minimal_desktop(enabled: bool, relogin: bool) -> String {
 
 /// One-line state for the Performance Tweaks switch.
 pub fn summarize_performance(s: &performance::Status) -> String {
+    if let (false, Some(pc)) = (s.some, s.tested_pc) {
+        return trf("Off. Recommended for this {pc}.", &[("pc", &pc)]);
+    }
     tr(if s.all() && s.restart_browser {
         "On. Restart the browser once to finish."
     } else if s.all() {
         "On. Faster touch response and disk reads."
     } else if s.some {
         "Partly on. Turn on to apply the rest."
-    } else if s.wyse_5070 {
-        "Off. Recommended for this Wyse 5070."
     } else {
         "Off. Faster touch response and disk reads."
     })
@@ -532,6 +533,10 @@ impl SystemView {
         self.touch.set_active(d.touch);
         self.perf.1.set_active(d.perf.all());
         self.perf.0.set_sub(&summarize_performance(&d.perf));
+        // only on the PCs it was measured on; elsewhere still shown while something is on, so it can be turned off
+        if let Some(c) = self.perf.0.root.parent() {
+            c.set_visible(d.perf.tested_pc.is_some() || d.perf.some);
+        }
         self.minimal.1.set_active(d.minimal.0);
         self.minimal.0.set_sub(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
         let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;

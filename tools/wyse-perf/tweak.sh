@@ -24,6 +24,9 @@ case "$N:$A" in
   c1:on)  cstates 2;;     # only C1
   poll:on) cstates 1;;    # never idle (idle=poll equivalent)
   c1e:off|c1:off|poll:off) cstates 99;;
+  # what SUIT's Performance Tweaks switch ships: a 100 us PM QoS request (suit-cpu-latency.service), as a transient unit
+  qos100:on) sudo -n systemd-run --quiet --unit=wyseperf-qos /bin/sh -c 'exec 3>/dev/cpu_dma_latency && printf 64 >&3 && exec sleep infinity';;
+  qos100:off) sudo -n systemctl stop wyseperf-qos.service;;
   tuned-*:on) cat /etc/tuned/active_profile > "$SAVE/tuned"; sudo -n tuned-adm profile "${N#tuned-}";;
   tuned-*:off) sudo -n tuned-adm profile "$(cat "$SAVE/tuned")"; rm -f "$SAVE/tuned";;
   preempt:on)  save preempt /sys/kernel/debug/sched/preempt; sw /sys/kernel/debug/sched/preempt full;;

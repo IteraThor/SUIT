@@ -30,7 +30,8 @@ w('buffer_size_kb', '2048')
 w('trace', '')
 w('events/drm/drm_vblank_event/enable', '1')
 w('tracing_on', '1')
-rx = re.compile(r'drm_vblank_event: crtc=\d+, seq=(\d+), time=(\d+)')
+# FLIPS_CRTC: only this display pipe (0 = A) when more than one screen is active; default all
+rx = re.compile(r'drm_vblank_event: crtc=' + os.environ.get('FLIPS_CRTC', r'\d+') + r', seq=(\d+), time=(\d+)')
 out = open(sys.argv[1], 'w', buffering=1)
 print('ready', flush=True)
 with open(f'{T}/trace_pipe') as f:

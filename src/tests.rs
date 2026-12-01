@@ -880,3 +880,13 @@ fn performance_io_devices_match_fedora_rule() {
         assert!(!performance::is_bfq_default_disk(d), "{d}");
     }
 }
+
+#[test]
+fn performance_offered_on_tested_pcs_only() {
+    assert_eq!(performance::tested_pc("Wyse 5070 Thin Client\n"), Some("Wyse 5070"));
+    assert_eq!(performance::tested_pc("HP EliteDesk 800 G5 Desktop Mini\n"), Some("EliteDesk"));
+    assert_eq!(performance::tested_pc("HP EliteDesk 800 G3 SFF"), Some("EliteDesk"));
+    for p in ["HP EliteDesk 705 G4 DM 65W", "OptiPlex 7070", ""] {
+        assert_eq!(performance::tested_pc(p), None, "{p}");
+    }
+}

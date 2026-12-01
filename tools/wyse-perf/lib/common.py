@@ -4,6 +4,8 @@ import base64, json, os, random, socket, struct, subprocess, sys, time, urllib.r
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 UID = os.getuid()
+# sudo drops the environment: screen size (inject.py) and display pipe (flips.py) for screens other than the Wyse's
+SUDO_ENV = ['env'] + [f'{k}={os.environ[k]}' for k in ('SCREEN_W', 'SCREEN_H', 'FLIPS_CRTC') if k in os.environ]
 ENV = dict(os.environ, WAYLAND_DISPLAY='wayland-0', XDG_RUNTIME_DIR=f'/run/user/{UID}',
            DBUS_SESSION_BUS_ADDRESS=f'unix:path=/run/user/{UID}/bus', XDG_SESSION_TYPE='wayland')
 os.environ.update(ENV)
@@ -28,7 +30,7 @@ def summary(xs, unit_div=1.0, nd=1):
 
 class Injector:
     def __init__(self):
-        self.p = subprocess.Popen(['sudo', '-n', 'python3', '-I', f'{HERE}/inject.py'], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen(['sudo', '-n', *SUDO_ENV, 'python3', '-I', f'{HERE}/inject.py'], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, text=True, bufsize=1)
         assert self.p.stdout.readline().strip() == 'ready'
         time.sleep(0.5)
@@ -69,7 +71,7 @@ class Flips:
 
     def __init__(self, path='/tmp/wyseperf-flips.txt'):
         self.path = path
-        self.p = subprocess.Popen(['sudo', '-n', 'python3', '-I', f'{HERE}/flips.py', path], stdout=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen(['sudo', '-n', *SUDO_ENV, 'python3', '-I', f'{HERE}/flips.py', path], stdout=subprocess.PIPE, text=True)
         assert self.p.stdout.readline().strip() == 'ready'
         time.sleep(0.2)
 

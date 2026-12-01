@@ -1,5 +1,6 @@
-//! Performance Tweaks: three changes measured on a Dell Wyse 5070 (Celeron J4105, eMMC, touch screen) that are
-//! safe on any PC and undone exactly (study: tools/wyse-perf/REPORT.md):
+//! Performance Tweaks: three changes measured on a Dell Wyse 5070 (Celeron J4105, eMMC, touch screen) and an
+//! HP EliteDesk 800 G5 Mini (i5-9500, NVMe), undone exactly (study: tools/wyse-perf/REPORT.md and
+//! REPORT-elitedesk.md). Offered only on those PCs for now (`tested_pc`); not yet measured on AMD, laptops etc.
 //! - Chromium gets the GNOME text scaling as its own scale, so its fullscreen window is exactly the screen size
 //!   and is shown directly instead of composited (touch -> screen in Chromium -38 %, scrolling GPU load -46 %).
 //! - A small service holds a 100 us CPU wake-up limit, so cores stay out of C6 and deeper (wake-up 342 -> 86 us,
@@ -46,7 +47,8 @@ pub struct Status {
     pub some: bool,
     /// A running Chromium started before the window size fix
     pub restart_browser: bool,
-    pub wyse_5070: bool,
+    /// The tested PC model this is, if it is one (the switch is offered only there, or once something is on)
+    pub tested_pc: Option<&'static str>,
 }
 
 impl Status {
@@ -59,8 +61,15 @@ fn chromium_block_present() -> bool {
     std::fs::read_to_string(CHROMIUM_CONF_PATH).is_ok_and(|c| c.contains(CHROMIUM_MARKER_START))
 }
 
-pub fn is_wyse_5070() -> bool {
-    std::fs::read_to_string("/sys/class/dmi/id/product_name").is_ok_and(|p| p.contains("Wyse 5070"))
+/// The PC models the tweaks were measured on, by DMI product name. EliteDesk 800 (all Intel) only: the 705 is AMD.
+pub fn tested_pc(product_name: &str) -> Option<&'static str> {
+    if product_name.contains("Wyse 5070") {
+        Some("Wyse 5070")
+    } else if product_name.contains("EliteDesk 800") {
+        Some("EliteDesk")
+    } else {
+        None
+    }
 }
 
 /// Each part is done, or does not apply here (no Chromium package).
@@ -73,7 +82,7 @@ pub fn get_status() -> Status {
         io,
         some: chromium_block_present() || cpu || io,
         restart_browser: chromium_block_present() && browser_needs_restart(),
-        wyse_5070: is_wyse_5070(),
+        tested_pc: tested_pc(&std::fs::read_to_string("/sys/class/dmi/id/product_name").unwrap_or_default()),
     }
 }
 
