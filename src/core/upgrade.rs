@@ -7,12 +7,11 @@
 //! The Python port also checked SUIT's own venv; the Rust binary has none (a binary that no longer starts after
 //! an upgrade is rebuilt by the launcher script instead).
 use super::i18n::{tr, trf};
-use super::util::{home, read_json, run, run_cmd, run_with_input, write_atomic};
+use super::util::{home, read_json, run, run_with_input, write_atomic};
 use gtk::gio;
 use gtk::glib::{prelude::ToVariant, VariantTy};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 const SYSTEM_PYTHON: &str = "/usr/bin/python3";
@@ -233,17 +232,6 @@ fn shell_versions(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// GNOME Shell's state for an extension ('ACTIVE', 'OUT OF DATE', 'ERROR', ...), None if it does not know it.
-pub fn extension_state(uuid: &str) -> Option<String> {
-    let mut c = Command::new("gnome-extensions");
-    c.args(["info", uuid]).env("LC_ALL", "C");
-    let r = run_cmd(c, Some(std::time::Duration::from_secs(10)));
-    if r.code != 0 {
-        return None;
-    }
-    regex::Regex::new(r"(?m)^\s*State:\s*(.+)$").unwrap().captures(&r.stdout).map(|c| c[1].trim().to_string())
-}
-
 fn check_extensions() -> Option<Problem> {
     let shell = major(gnome_shell_version().as_deref())?;
     let enabled = super::util::parse_strv(&super::util::gsettings_get("org.gnome.shell", "enabled-extensions")).unwrap_or_default();
@@ -254,7 +242,7 @@ fn check_extensions() -> Option<Problem> {
         }
         if !shell_versions(&dest).contains(&shell) {
             outdated.push(uuid.to_string());
-        } else if enabled.iter().any(|e| e == uuid) && extension_state(uuid).as_deref() == Some("OUT OF DATE") {
+        } else if enabled.iter().any(|e| e == uuid) && super::desktop::extension_state(uuid) == Some("OUT OF DATE") {
             waiting.push(uuid.to_string()); // files already fixed, GNOME Shell reads them at the next login
         }
     }

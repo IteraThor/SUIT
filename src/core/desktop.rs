@@ -1,10 +1,9 @@
 //! Desktop tweaks: touch scaling, SUIT GNOME Shell extensions (touch scaling, hardware overlay, minimal
 //! desktop, on-screen keyboard), wallpaper, dark mode and the app grid.
 use super::i18n::trf;
-use super::util::{fmt_strv, gsettings_get, gsettings_set, home, parse_strv, project_dir, run, run_cmd};
+use super::util::{fmt_strv, gsettings_get, gsettings_set, home, parse_strv, project_dir, run};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const EXTENSION_UUID: &str = "touch-scaling@suit";
 pub const HW_OVERLAY_UUID: &str = "hw-overlay@suit";
@@ -285,30 +284,56 @@ pub fn install_suit_extensions() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// True when the running GNOME Shell knows the extension (discovered at login).
-pub fn is_extension_loaded(uuid: &str) -> bool {
-    run(&["gnome-extensions", "info", uuid], Some(10)).code == 0
+/// The running GNOME Shell's (state, version) of an extension, None when it does not know it. Asked of the
+/// shell itself: `gnome-extensions info` asks through a service of its own that starts on demand
+/// (0.4 s of CPU on a slow PC).
+fn shell_extension_info(uuid: &str) -> Option<(u32, Option<i64>)> {
+    use gtk::glib::{prelude::ToVariant, Variant, VariantTy};
+    let bus = gtk::gio::bus_get_sync(gtk::gio::BusType::Session, gtk::gio::Cancellable::NONE).ok()?;
+    let reply = bus
+        .call_sync(
+            Some("org.gnome.Shell"),
+            "/org/gnome/Shell",
+            "org.gnome.Shell.Extensions",
+            "GetExtensionInfo",
+            Some(&(uuid,).to_variant()),
+            Some(VariantTy::new("(a{sv})").unwrap()),
+            gtk::gio::DBusCallFlags::NONE,
+            10000,
+            gtk::gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let info: std::collections::HashMap<String, Variant> = reply.child_value(0).get()?;
+    let state = info.get("state")?.get::<f64>()? as u32;
+    Some((state, info.get("version").and_then(|v| v.get::<f64>()).map(|v| v as i64)))
 }
 
-fn ext_info_c(uuid: &str) -> String {
-    let mut c = Command::new("gnome-extensions");
-    c.args(["info", uuid]).env("LC_ALL", "C");
-    run_cmd(c, Some(std::time::Duration::from_secs(10))).stdout
+/// GNOME Shell's state for an extension ('ACTIVE', 'OUT OF DATE', 'ERROR', ..., as `gnome-extensions info`
+/// says it), None if it does not know it.
+pub fn extension_state(uuid: &str) -> Option<&'static str> {
+    Some(match shell_extension_info(uuid)?.0 {
+        1 => "ACTIVE",
+        2 => "INACTIVE",
+        3 => "ERROR",
+        4 => "OUT OF DATE",
+        5 => "DOWNLOADING",
+        6 => "INITIALIZED",
+        7 => "DEACTIVATING",
+        8 => "ACTIVATING",
+        99 => "UNINSTALLED",
+        _ => "UNKNOWN",
+    })
+}
+
+/// True when the running GNOME Shell knows the extension (discovered at login).
+pub fn is_extension_loaded(uuid: &str) -> bool {
+    shell_extension_info(uuid).is_some()
 }
 
 /// True when newer extension files are installed than the running GNOME Shell has loaded.
 pub fn extension_needs_relogin(uuid: &str, dest: &Path) -> bool {
     let Some(on_disk) = super::util::read_json(dest.join("metadata.json")).and_then(|m| m["version"].as_i64()) else { return false };
-    for line in ext_info_c(uuid).lines() {
-        if let Some((k, v)) = line.trim().split_once(':') {
-            if k == "Version" {
-                if let Ok(n) = v.trim().parse::<i64>() {
-                    return n < on_disk;
-                }
-            }
-        }
-    }
-    false
+    shell_extension_info(uuid).and_then(|i| i.1).is_some_and(|loaded| loaded < on_disk)
 }
 
 pub fn is_extension_enabled(uuid: &str, dest: &Path) -> bool {
@@ -331,7 +356,7 @@ pub fn enable_extension(uuid: &str, src: &Path, dest: &Path) -> &'static str {
         }
     }
     log::info!("Extension {} enabled (loaded={})", uuid, loaded);
-    if ext_info_c(uuid).contains("ACTIVE") {
+    if extension_state(uuid) == Some("ACTIVE") {
         "active"
     } else if loaded {
         "failed"

@@ -130,8 +130,7 @@ pub struct SystemView {
     lbl_step: gtk::Label,
     lbl_detail: gtk::Label,
     pbar: gtk::ProgressBar,
-    power: Tile,
-    power_check: gtk::Box,
+    power: Fix,
     autologin: gtk::Switch,
     blanking: gtk::Switch,
     keyring: Fix,
@@ -267,11 +266,8 @@ impl SystemView {
         main.append(&stage);
 
         let ge = tile_grid();
-        let power = tile("power-profile-performance-symbolic", &tr("Power Profile"));
-        let power_check = check_badge();
-        power_check.set_visible(false);
-        power.end.append(&power_check);
-        grid_add(&ge, &power.root);
+        let power = Fix::new("power-profile-performance-symbolic", "Power Profile");
+        grid_add(&ge, &power.tile.root);
         let (al, autologin) = switch_tile("avatar-default-symbolic", "Automatic Login", "Bypass password prompt when turning on.");
         grid_add(&ge, &al.root);
         let (bl, blanking) = switch_tile("video-display-symbolic", "Display Always On", "Keep screen lit continuously.");
@@ -335,7 +331,6 @@ impl SystemView {
             lbl_detail,
             pbar,
             power,
-            power_check,
             autologin,
             blanking,
             keyring,
@@ -373,6 +368,8 @@ impl SystemView {
             }
             power_toggle(&m, r.is_active(), false);
         });
+        let m = me.clone();
+        me.power.btn.connect_clicked(move |b| m.run_and_refresh(b, power::apply_performance_profile));
         let m = me.clone();
         me.keyring.btn.connect_clicked(move |_| m.on_keyring());
         let m = me.clone();
@@ -461,8 +458,11 @@ impl SystemView {
         }
         self.btn_apply_all.set_visible(!missing.is_empty());
 
-        self.power.set_sub(&tr(if s.profile_ok { "Active: Performance" } else { "Active: Default/Powersave" }));
-        self.power_check.set_visible(s.profile_ok);
+        self.power.set(
+            s.profile_ok,
+            &tr(if s.profile_ok { "Active: Performance" } else { "Not at full speed yet." }),
+            &tr("Apply"),
+        );
         self.autologin.set_active(s.autologin_ok);
         self.blanking.set_active(s.power_ok);
         self.keyring_blank.set(d.keyring_blank);

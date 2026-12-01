@@ -24,10 +24,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
         let idx = i + 1;
         step(idx, total, title, &tr(desc));
         let (success, message): (bool, String) = match *title {
-            "Power Profile" => {
-                let ok = power::set_performance_profile("throughput-performance");
-                (ok, if ok { "Power profile set to performance." } else { "Failed to set power profile." }.into())
-            }
+            "Power Profile" => power::apply_performance_profile(),
             "Display Always On" => {
                 let ok = power::set_screen_blanking(true);
                 (ok, if ok { "Display always-on configured." } else { "Failed configuring display sleep." }.into())
