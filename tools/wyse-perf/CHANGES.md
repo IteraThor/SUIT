@@ -24,3 +24,10 @@ Every change made on the device, in order, with how to undo it. Times are CET, 2
 | 18 | 16:49 | Two transient services (`systemd-run --unit=suit-qos-test`) holding a 100 µs `/dev/cpu_dma_latency` limit, each stopped after 3 s | Nothing left (transient) |
 | 19 | 16:51-17:00 | SUIT test build in `~/suit-perf-test` (binary + data, started by PID with `SUIT_OPEN_PAGE=system SUIT_NO_HEAL=1`, stopped by PID). Performance Tweaks switched on, off, on, off, on through the GUI. Now on: marker block `# >>> SUIT Performance Tweaks >>>` in `/etc/chromium/chromium.conf`, `/etc/systemd/system/suit-cpu-latency.service` (enabled, running), `/etc/udev/rules.d/61-suit-io-scheduler.rules`, eMMC on mq-deadline. `autoglow-browser.service` restarted once (16:58) to pick up the scale flag; two test taps meant for SUIT landed in that browser (Autodarts Online page opened, 301 selected, no match started) | Switch off in SUIT (System → Extras → Performance Tweaks), or by hand: `ship/undo.sh` lines for items 1, 4, 5; `rm -rf ~/suit-perf-test` |
 | 20 | 17:00 | Reboot: power mode stayed Performance (tuned and tuned-ppd agree), `/dev/cpu_dma_latency` 100, mq-deadline, browser started with `--force-device-scale-factor=1.2` | - |
+
+## 2026-12-01 H.264 hardware decoding test
+
+- Installed `rpmfusion-free-release` and `rpmfusion-nonfree-release` (45-2).
+- Swapped `libva-intel-media-driver` for `intel-media-driver` 26.3.5 (rpmfusion-nonfree). Left in place.
+- Undo: `sudo dnf swap intel-media-driver libva-intel-media-driver --allowerasing`, then `sudo dnf remove rpmfusion-free-release rpmfusion-nonfree-release`.
+- 20:5x–21:03: swapped back to `libva-intel-media-driver`, then SUIT's new Essentials tile "RPM Fusion Drivers" (test build in `~/suit-perf-test`) installed `intel-media-driver` again. Left installed.

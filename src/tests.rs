@@ -890,3 +890,11 @@ fn performance_offered_on_tested_pcs_only() {
         assert_eq!(performance::tested_pc(p), None, "{p}");
     }
 }
+
+#[test]
+fn video_drivers_swap_per_gpu_vendor() {
+    use crate::core::video_drivers::driver_swap_for_vendor;
+    assert_eq!(driver_swap_for_vendor("0x8086\n"), Some(("libva-intel-media-driver", "intel-media-driver")));
+    assert_eq!(driver_swap_for_vendor("0x1002"), Some(("mesa-va-drivers", "mesa-va-drivers-freeworld")));
+    assert_eq!(driver_swap_for_vendor("0x10de"), None);
+}

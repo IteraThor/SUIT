@@ -6,7 +6,7 @@ use super::helpers::{alert, ask, check_badge, grid_add, label, light_button, nav
 use super::hw_overlay_view::summarize_hw_overlay;
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
-use crate::core::{boot, debloat, desktop, keyring, performance, power, system, util};
+use crate::core::{boot, debloat, desktop, keyring, performance, power, system, util, video_drivers};
 use adw::prelude::*;
 use gtk::cairo;
 use std::cell::Cell;
@@ -46,6 +46,7 @@ struct Data {
     keyring_blank: bool,
     bloat: Vec<String>,
     chromium: bool,
+    video: (bool, bool),
     discord: bool,
     visuals_ok: bool,
     touch: bool,
@@ -154,6 +155,7 @@ pub struct SystemView {
     visuals: Fix,
     debloat: Fix,
     chromium: Fix,
+    video: Fix,
     touch: gtk::Switch,
     perf: (Tile, gtk::Switch),
     minimal: (Tile, gtk::Switch),
@@ -182,6 +184,7 @@ impl Page for SystemView {
                 keyring_blank: keyring::is_keyring_blank_or_unlocked(None).0,
                 bloat: debloat::get_installed_bloatware(None),
                 chromium: debloat::is_app_installed("chromium"),
+                video: video_drivers::get_status(),
                 discord: debloat::is_discord_installed(),
                 visuals_ok: desktop::get_visuals_status().all_ok,
                 touch: desktop::is_touch_scaling_enabled(),
@@ -260,7 +263,7 @@ impl SystemView {
         stage.add_css_class("ks-stage");
         stage.add_css_class("hero");
         stage.set_margin_top(4);
-        let ring_val = Rc::new(Cell::new((0, 7)));
+        let ring_val = Rc::new(Cell::new((0, 8)));
         let ring = progress_ring(132, ring_val.clone());
         ring.set_margin_start(24);
         stage.append(&ring);
@@ -299,6 +302,8 @@ impl SystemView {
         grid_add(&ge, &debloat.tile.root);
         let chromium = Fix::new("web-browser-symbolic", "Chromium Web Browser");
         grid_add(&ge, &chromium.tile.root);
+        let video = Fix::new("video-x-generic-symbolic", "RPM Fusion Drivers");
+        grid_add(&ge, &video.tile.root);
         let exp_badge = || {
             let exp = gtk::Image::from_icon_name("applications-science-symbolic");
             exp.add_css_class("ks-exp");
@@ -358,6 +363,7 @@ impl SystemView {
             visuals,
             debloat,
             chromium,
+            video,
             touch,
             perf: (pt, perf),
             minimal: (mt, ms),
@@ -452,6 +458,11 @@ impl SystemView {
             m.run_and_refresh(b, debloat::install_chromium);
         });
         let m = me.clone();
+        me.video.btn.connect_clicked(move |b| {
+            m.win.show_toast("Installing video drivers in background...");
+            m.run_and_refresh(b, video_drivers::install_video_drivers);
+        });
+        let m = me.clone();
         me.discord.btn.connect_clicked(move |b| {
             m.win.show_toast("Installing Discord in background...");
             m.run_and_refresh(b, debloat::install_discord);
@@ -482,6 +493,7 @@ impl SystemView {
             (d.visuals_ok, "Appearance and Theme"),
             (d.bloat.is_empty(), "Remove Unused Apps"),
             (d.chromium, "Chromium Web Browser"),
+            (d.video.1, "RPM Fusion Drivers"),
         ];
         let done = essentials.iter().filter(|e| e.0).count();
         let missing: Vec<String> = essentials.iter().filter(|e| !e.0).map(|e| tr(e.1)).collect();
@@ -530,6 +542,18 @@ impl SystemView {
             &tr(if d.chromium { "Installed and ready for kiosk." } else { "Required for board display and kiosk." }),
             &tr("Install"),
         );
+        let (needed, video_ok) = d.video;
+        self.video.set(
+            video_ok,
+            &tr(if !needed {
+                "Not needed for this graphics chip."
+            } else if video_ok {
+                "Installed: the GPU decodes H.264 and HEVC video."
+            } else {
+                "Smoother video with less CPU: H.264 decoded by the GPU."
+            }),
+            &tr("Install"),
+        );
         self.touch.set_active(d.touch);
         self.perf.1.set_active(d.perf.all());
         self.perf.0.set_sub(&summarize_performance(&d.perf));
@@ -552,7 +576,7 @@ impl SystemView {
     fn on_apply_all(self: &Rc<Self>) {
         let d = alert(
             &tr("Use Touchscreen Tweaks?"),
-            &tr("Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium.\n\nWill you be using a touchscreen display on this system?"),
+            &tr("Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?"),
             &[("cancel", &tr("Cancel")), ("no", &tr("No, Standard Display")), ("yes", &tr("Yes, Touchscreen"))],
             Some("yes"),
             None,

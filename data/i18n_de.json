@@ -296,7 +296,6 @@
  "Advanced Users": "Für Fortgeschrittene",
  "Tailscale remote VPN and Android Darts Scorer app.": "Tailscale-Fern-VPN und Android-App Darts Scorer.",
  "Use Touchscreen Tweaks?": "Touchscreen-Optimierungen verwenden?",
- "Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium.\n\nWill you be using a touchscreen display on this system?": "„Alles anwenden“ richtet maximale Leistung, automatische Anmeldung, dauerhaft eingeschalteten Bildschirm, entsperrten Schlüsselbund und dunkles Design ein, entfernt unbenutzte vorinstallierte Apps und installiert Chromium.\n\nNutzt du an diesem System einen Touchscreen?",
  "Cancel": "Abbrechen",
  "No, Standard Display": "Nein, normaler Bildschirm",
  "Yes, Touchscreen": "Ja, Touchscreen",
@@ -1535,5 +1534,16 @@
  "Performance tweaks on. Restart the browser once for the exact window size.": "Leistungs-Optimierungen an. Den Browser einmal neu starten, damit sein Fenster genau passt.",
  "Performance tweaks on.": "Leistungs-Optimierungen an.",
  "Performance tweaks off. Restart the browser once to undo the window size.": "Leistungs-Optimierungen aus. Den Browser einmal neu starten, um die Fenstergröße zurückzusetzen.",
- "Performance tweaks off.": "Leistungs-Optimierungen aus."
+ "Performance tweaks off.": "Leistungs-Optimierungen aus.",
+ "Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?": "„Alles anwenden“ richtet maximale Leistung, automatische Anmeldung, dauerhaft eingeschalteten Bildschirm, entsperrten Schlüsselbund und dunkles Design ein, entfernt unbenutzte vorinstallierte Apps und installiert Chromium und die Videotreiber von RPM Fusion.\n\nNutzt du an diesem System einen Touchscreen?",
+ "RPM Fusion Drivers": "RPM-Fusion-Treiber",
+ "Not needed for this graphics chip.": "Für diesen Grafikchip nicht nötig.",
+ "Installed: the GPU decodes H.264 and HEVC video.": "Installiert: Die Grafik dekodiert H.264- und HEVC-Videos.",
+ "Smoother video with less CPU: H.264 decoded by the GPU.": "Flüssigere Videos mit weniger CPU-Last: H.264 dekodiert die Grafik.",
+ "Installing video drivers in background...": "Installiere Videotreiber im Hintergrund …",
+ "Video Drivers": "Videotreiber",
+ "Installing RPM Fusion video drivers": "Installiere die Videotreiber von RPM Fusion",
+ "No video driver needed for this graphics chip.": "Für diesen Grafikchip ist kein Videotreiber nötig.",
+ "Failed installing video drivers: {error}": "Videotreiber konnten nicht installiert werden: {error}",
+ "Video drivers installed. Restart Chromium to use them.": "Videotreiber installiert. Starte Chromium neu, um sie zu nutzen."
 }

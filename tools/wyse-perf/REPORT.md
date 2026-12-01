@@ -250,13 +250,26 @@ Blocking AV1 gets there from the first video.
   (`lib/youtube.py`, `NOAV1_JS`, is a working example)
 - **Undo**: set it back to "Auto" / remove the extension
 
-#### 11. H.264 hardware decoding (not tested)
+#### 11. H.264 hardware decoding (tested 2026-12-01)
 
-Fedora's Intel VA-API driver leaves out H.264 and HEVC, so H.264 is decoded in software: a 1080p60 H.264 video drops
-5-6 % of its frames at 35-42 % CPU. RPM Fusion's `intel-media-driver` (freeworld) adds them. Not installed on the test
-device (third-party repository), so not measured. It matters for H.264-only sites and possibly WebRTC camera streams.
+Fedora's Intel VA-API driver (`libva-intel-media-driver`) leaves out H.264 and HEVC, so Chromium decodes H.264 in
+software (FFmpeg). RPM Fusion's full `intel-media-driver` (in **rpmfusion-nonfree**) adds them. Measured on .211 with the
+safe set on (`run.sh video`, labels `h264-before`, `h264-after`, `h264-after2`):
 
-- **Apply**: enable RPM Fusion free, then `sudo dnf swap libva-intel-media-driver intel-media-driver --allowerasing`
+| H.264 1080p60 | Fedora driver | RPM Fusion driver |
+|---|---|---|
+| Decoder | FFmpegVideoDecoder (software) | VaapiVideoDecoder (GPU) |
+| Dropped frames | 5.1 % | 0.3-0.5 % |
+| CPU | 33.6 % | 6.0-6.6 % |
+| GPU render / video engine | 15 % / 0 % | 23 % / 11 % |
+
+VP9 and AV1 are unchanged (AV1 has no hardware decoder on the UHD 600). It matters for H.264-only sites and possibly
+WebRTC camera streams; YouTube mostly serves VP9/AV1.
+
+- **Gain**: H.264 CPU −80 %, dropped frames 5 % → under 0.5 %
+- **Risk**: a third-party repository (RPM Fusion nonfree); a Fedora update of `libva-intel-media-driver` must not swap it back
+- **Apply**: `sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm`,
+  then `sudo dnf swap libva-intel-media-driver intel-media-driver --allowerasing`
 - **Undo**: `sudo dnf swap intel-media-driver libva-intel-media-driver --allowerasing`
 
 #### 12. BIOS (not verified)

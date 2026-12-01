@@ -1,7 +1,7 @@
 //! Composite system operations of the System page (the Python SystemService facade's own logic; the rest of
 //! that facade is the individual service modules).
 use super::i18n::{tr, trf};
-use super::{debloat, desktop, keyring, power};
+use super::{debloat, desktop, keyring, power, video_drivers};
 
 /// All system optimizations, theme, optional touch tweaks, bloatware removal and Chromium, one after the
 /// other; a failing step does not stop the next ones. step(idx, total, title, detail) reports progress.
@@ -18,6 +18,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
     }
     defs.push(("Remove Unused Apps", "Removing default bloatware packages"));
     defs.push(("Chromium Browser", "Installing Chromium web browser"));
+    defs.push(("Video Drivers", "Installing RPM Fusion video drivers"));
     let total = defs.len();
     let mut failed: Vec<String> = Vec::new();
     for (i, (title, desc)) in defs.iter().enumerate() {
@@ -50,6 +51,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
                     debloat::debloat_packages(&b, &|_c, _t, d| step(idx, total, title, &d))
                 }
             }
+            "Video Drivers" => video_drivers::install_video_drivers(),
             _ => {
                 if debloat::is_app_installed("chromium") {
                     (true, "Chromium is already installed.".into())
