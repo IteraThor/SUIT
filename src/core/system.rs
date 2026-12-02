@@ -44,7 +44,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
                 }
             }
             "Appearance & Theme" => desktop::apply_desktop_visuals(),
-            "Touchscreen Tweaks" => desktop::set_touch_scaling(true, 1.2),
+            "Touchscreen Tweaks" => desktop::apply_touch_defaults(),
             "Remove Unused Apps" => {
                 let b = debloat::get_installed_bloatware(None);
                 if b.is_empty() {

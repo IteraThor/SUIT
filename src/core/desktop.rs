@@ -87,11 +87,18 @@ fn wallpaper_installed() -> PathBuf {
 pub const SUIT_TOUCH_MARKER_START: &str = "/* --- SUIT TOUCH SCALING START --- */";
 pub const SUIT_TOUCH_MARKER_END: &str = "/* --- SUIT TOUCH SCALING END --- */";
 
-pub fn touch_css_block() -> String {
-    format!(
-        "{}\nwindowcontrols button,\nheaderbar button.titlebutton,\n.titlebutton {{\n  min-width: 26px;\n  min-height: 26px;\n  padding: 2px;\n}}\n\nwindowcontrols button image,\nheaderbar button.titlebutton image,\n.titlebutton image {{\n  -gtk-icon-size: 14px;\n}}\n{}\n",
+/// Title-bar button CSS for a window button size; None for the theme's own size.
+fn window_button_css(size: &str) -> Option<String> {
+    let (px, icon) = match size {
+        "medium" => (26, 14),
+        "large" => (34, 18),
+        "xlarge" => (42, 22),
+        _ => return None,
+    };
+    Some(format!(
+        "{}\nwindowcontrols button,\nheaderbar button.titlebutton,\n.titlebutton {{\n  min-width: {px}px;\n  min-height: {px}px;\n  padding: 2px;\n}}\n\nwindowcontrols button image,\nheaderbar button.titlebutton image,\n.titlebutton image {{\n  -gtk-icon-size: {icon}px;\n}}\n{}\n",
         SUIT_TOUCH_MARKER_START, SUIT_TOUCH_MARKER_END
-    )
+    ))
 }
 
 pub fn hw_overlay_defaults() -> Value {
@@ -124,14 +131,124 @@ pub fn is_system_app_folder_configured() -> bool {
     gsettings_get("org.gnome.desktop.app-folders", "folder-children").contains("System")
 }
 
-pub fn is_touch_scaling_enabled() -> bool {
-    let css = std::fs::read_to_string(gtk4_css_path()).map(|c| c.contains(SUIT_TOUCH_MARKER_START)).unwrap_or(false);
-    let factor: f64 = gsettings_get("org.gnome.desktop.interface", "text-scaling-factor")
-        .lines()
-        .next()
-        .and_then(|l| l.trim().parse().ok())
-        .unwrap_or(1.0);
-    css && factor > 1.05
+// ---- Touchscreen settings, each on its own ----
+
+/// Text sizes offered (GNOME's text scaling factor).
+pub const TEXT_SCALES: [f64; 5] = [1.0, 1.1, 1.2, 1.3, 1.5];
+/// Top bar sizes the touch-scaling extension knows; "off" turns the extension off.
+pub const TOP_BAR_SIZES: [&str; 4] = ["off", "medium", "large", "xlarge"];
+/// Title-bar button sizes; "standard" is the theme's own.
+pub const WINDOW_BUTTON_SIZES: [&str; 4] = ["standard", "medium", "large", "xlarge"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TouchSettings {
+    pub text_scale: f64,
+    pub top_bar: String,
+    pub window_buttons: String,
+    /// Minimize and maximize next to close
+    pub extra_buttons: bool,
+    /// GNOME's own on-screen keyboard
+    pub gnome_osk: bool,
+}
+
+/// ~/.config/suit/touch.json: the top bar and window button sizes (the extension reads `top_bar`).
+fn touch_config_path() -> PathBuf {
+    home().join(".config/suit/touch.json")
+}
+
+fn touch_config_get(key: &str, choices: &[&str], default: &str) -> String {
+    let v = super::util::read_json(touch_config_path()).unwrap_or(Value::Null);
+    v[key].as_str().filter(|s| choices.contains(s)).unwrap_or(default).to_string()
+}
+
+fn touch_config_set(key: &str, value: &str) {
+    let mut v = super::util::read_json(touch_config_path()).filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
+    v[key] = json!(value);
+    if let Err(e) = super::util::write_atomic(touch_config_path(), (serde_json::to_string_pretty(&v).unwrap() + "\n").as_bytes()) {
+        log::error!("Failed saving touch settings: {}", e);
+    }
+}
+
+pub fn get_touch_settings() -> TouchSettings {
+    let text_scale = gsettings_get("org.gnome.desktop.interface", "text-scaling-factor").trim().parse().unwrap_or(1.0);
+    let top_bar = if is_extension_enabled(EXTENSION_UUID, &user_extension_dir()) {
+        touch_config_get("top_bar", &TOP_BAR_SIZES[1..], "large")
+    } else {
+        "off".into()
+    };
+    let css = std::fs::read_to_string(gtk4_css_path()).unwrap_or_default();
+    // A block without a saved size is the old fixed 26 px one
+    let window_buttons = if css.contains(SUIT_TOUCH_MARKER_START) {
+        touch_config_get("window_buttons", &WINDOW_BUTTON_SIZES[1..], "medium")
+    } else {
+        "standard".into()
+    };
+    TouchSettings {
+        text_scale,
+        top_bar,
+        window_buttons,
+        extra_buttons: gsettings_get("org.gnome.desktop.wm.preferences", "button-layout").contains("minimize"),
+        gnome_osk: gsettings_get("org.gnome.desktop.a11y.applications", "screen-keyboard-enabled").trim() == "true",
+    }
+}
+
+pub fn set_text_scale(factor: f64) {
+    gsettings_set("org.gnome.desktop.interface", "text-scaling-factor", &factor.clamp(0.5, 3.0).to_string());
+}
+
+/// Top bar size, or "off" for GNOME's own.
+pub fn set_top_bar(size: &str) -> (bool, String) {
+    if size == "off" || !TOP_BAR_SIZES.contains(&size) {
+        disable_extension(EXTENSION_UUID);
+        return (true, "Top bar back to its normal size.".into());
+    }
+    touch_config_set("top_bar", size);
+    match enable_extension(EXTENSION_UUID, &extension_source_dir(), &user_extension_dir()) {
+        "failed" => (false, "Top bar scaling failed to start. Check the GNOME Shell log.".into()),
+        "relogin" => (true, "Top bar scaling installed. Log out and back in once to see it.".into()),
+        _ => (true, "Top bar size changed.".into()),
+    }
+}
+
+/// Title-bar button size in every GTK app (picked up when an app starts).
+pub fn set_window_button_size(size: &str) -> (bool, String) {
+    let block = window_button_css(size);
+    if block.is_some() {
+        touch_config_set("window_buttons", size);
+    }
+    for p in [gtk4_css_path(), gtk3_css_path()] {
+        let existing = std::fs::read_to_string(&p).unwrap_or_default();
+        let rest = strip_block(&existing).trim().to_string();
+        let r = match &block {
+            Some(b) => super::util::write_file(&p, &format!("{}\n", format!("{}\n\n{}", rest, b).trim())),
+            None if !existing.contains(SUIT_TOUCH_MARKER_START) => Ok(()),
+            None if rest.is_empty() => std::fs::remove_file(&p),
+            None => std::fs::write(&p, rest + "\n"),
+        };
+        if let Err(e) = r {
+            log::error!("Failed updating {}: {}", p.display(), e);
+            return (false, trf("Failed updating window buttons: {error}", &[("error", &e)]));
+        }
+    }
+    (true, "Window button size changed. Apps pick it up when they start.".into())
+}
+
+pub fn set_extra_window_buttons(enabled: bool) {
+    set_button_layout(if enabled { "appmenu:minimize,maximize,close" } else { "appmenu:close" });
+}
+
+/// Every touchscreen setting at its touch default (Apply All with a touchscreen).
+pub fn apply_touch_defaults() -> (bool, String) {
+    set_osk(true);
+    set_extra_window_buttons(true);
+    set_text_scale(1.2);
+    let (ok_bar, _) = set_top_bar("large");
+    let (ok_btn, msg) = set_window_button_size("medium");
+    if !ok_btn {
+        return (false, msg);
+    }
+    log::info!("Touchscreen settings applied");
+    (ok_bar, "Touchscreen tweaks, window controls, and on-screen keyboard applied.".into())
 }
 
 pub fn set_osk(enabled: bool) {
@@ -150,58 +267,6 @@ fn strip_block(content: &str) -> String {
             Some(e) => format!("{}{}", &content[..s], &content[e + SUIT_TOUCH_MARKER_END.len()..]),
             None => content[..s].to_string(),
         },
-    }
-}
-
-pub fn set_touch_scaling(enabled: bool, scale_factor: f64) -> (bool, String) {
-    let r = (|| -> std::io::Result<String> {
-        if enabled {
-            set_osk(true);
-            set_button_layout("appmenu:minimize,maximize,close");
-            gsettings_set("org.gnome.desktop.interface", "text-scaling-factor", &scale_factor.to_string());
-            enable_extension(EXTENSION_UUID, &extension_source_dir(), &user_extension_dir());
-            for p in [gtk4_css_path(), gtk3_css_path()] {
-                let existing = std::fs::read_to_string(&p).unwrap_or_default();
-                let new = if existing.contains(SUIT_TOUCH_MARKER_START) {
-                    let s = existing.find(SUIT_TOUCH_MARKER_START).unwrap();
-                    match existing.find(SUIT_TOUCH_MARKER_END) {
-                        Some(e) => format!("{}{}{}", &existing[..s], touch_css_block().trim(), &existing[e + SUIT_TOUCH_MARKER_END.len()..]),
-                        None => format!("{}{}", &existing[..s], touch_css_block().trim()),
-                    }
-                } else {
-                    format!("{}\n", format!("{}\n\n{}", existing.trim_end(), touch_css_block()).trim())
-                };
-                super::util::write_file(&p, &new)?;
-            }
-            log::info!("Touchscreen tweaks enabled successfully");
-            Ok("Touchscreen tweaks, window controls, and on-screen keyboard applied.".into())
-        } else {
-            set_osk(false);
-            set_button_layout("appmenu:close");
-            gsettings_set("org.gnome.desktop.interface", "text-scaling-factor", "1.0");
-            disable_extension(EXTENSION_UUID);
-            for p in [gtk4_css_path(), gtk3_css_path()] {
-                if let Ok(c) = std::fs::read_to_string(&p) {
-                    if c.contains(SUIT_TOUCH_MARKER_START) {
-                        let cleaned = strip_block(&c).trim().to_string();
-                        if cleaned.is_empty() {
-                            let _ = std::fs::remove_file(&p);
-                        } else {
-                            std::fs::write(&p, cleaned + "\n")?;
-                        }
-                    }
-                }
-            }
-            log::info!("Touchscreen tweaks disabled successfully");
-            Ok("Touchscreen tweaks and on-screen keyboard restored to default.".into())
-        }
-    })();
-    match r {
-        Ok(m) => (true, m),
-        Err(e) => {
-            log::error!("Failed configuring touchscreen scaling: {}", e);
-            (false, trf("Failed updating touch scaling: {error}", &[("error", &e)]))
-        }
     }
 }
 

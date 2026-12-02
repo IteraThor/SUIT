@@ -370,6 +370,7 @@ button.cam-step { min-width: 38px; min-height: 38px; padding: 0; border-radius: 
 button.cam-revert { min-width: 38px; min-height: 38px; padding: 0; border-radius: 8px; color: #f8e45c; background-color: alpha(#e5a50a, 0.16); }
 
 .camctl-seg toggle { min-height: 34px; padding: 0 12px; font-size: 13px; }
+.seg-compact toggle { min-height: 30px; min-width: 34px; padding: 0 8px; font-size: 12px; }
 
 .camctl-value-btn { min-width: 64px; padding: 0 4px; font-size: 12px; font-weight: 600; }
 

@@ -1,9 +1,10 @@
-//! System Utilities and Tweaks: Essentials (what Apply All covers) and Extras tabs, with a progress overlay
+//! System Utilities and Tweaks: Essentials (what Apply All covers), Touchscreen and Extras tabs, with a progress overlay
 //! for Apply All. Laid out like Kiosk Mode: a ring of how many essentials are done with one Apply All button,
-//! then a tile per setting, and the Minimal Desktop and SUIT Keyboard tiles below them.
+//! then a tile per setting and the Minimal Desktop tile below them. Touch-only settings sit on their own tab.
 use super::fast_boot_view::summarize_fast_boot;
 use super::helpers::{alert, ask, check_badge, grid_add, label, light_button, nav_tile, page_shell, run_async, tile, tile_grid, view_switcher, Tile};
 use super::hw_overlay_view::summarize_hw_overlay;
+use super::camera_widgets::{opts, segmented};
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
 use crate::core::{boot, debloat, desktop, keyring, power, system, util};
@@ -32,7 +33,7 @@ struct Data {
     chromium: bool,
     discord: bool,
     visuals_ok: bool,
-    touch: bool,
+    touch: desktop::TouchSettings,
     minimal: (bool, bool),
     keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
@@ -68,6 +69,22 @@ impl Fix {
         self.btn.set_visible(!done);
         self.btn.set_label(button);
     }
+}
+
+/// A one-line tile with a small choice of values at its end.
+fn choice_tile(icon: &str, title: &str, sub: &str, options: &[(&str, &str)]) -> (Tile, adw::ToggleGroup) {
+    let t = tile(icon, &tr(title));
+    t.set_sub(&tr(sub));
+    let seg = segmented(&opts(options), "", Rc::new(|_| {}));
+    seg.add_css_class("seg-compact");
+    seg.set_homogeneous(true);
+    t.end.append(&seg);
+    (t, seg)
+}
+
+/// ToggleGroup name of a text scale ("1.2").
+fn scale_name(f: f64) -> String {
+    format!("{:.1}", f)
 }
 
 fn switch_tile(icon: &str, title: &str, sub: &str) -> (Tile, gtk::Switch) {
@@ -138,7 +155,11 @@ pub struct SystemView {
     visuals: Fix,
     debloat: Fix,
     chromium: Fix,
-    touch: gtk::Switch,
+    text_size: adw::ToggleGroup,
+    top_bar: adw::ToggleGroup,
+    win_buttons: adw::ToggleGroup,
+    extra_buttons: gtk::Switch,
+    gnome_osk: gtk::Switch,
     minimal: (Tile, gtk::Switch),
     keyboard: Tile,
     fast_boot: Tile,
@@ -167,7 +188,7 @@ impl Page for SystemView {
                 chromium: debloat::is_app_installed("chromium"),
                 discord: debloat::is_discord_installed(),
                 visuals_ok: desktop::get_visuals_status().all_ok,
-                touch: desktop::is_touch_scaling_enabled(),
+                touch: desktop::get_touch_settings(),
                 minimal: (desktop::is_minimal_desktop_enabled(), desktop::minimal_desktop_needs_relogin()),
                 keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
@@ -189,9 +210,11 @@ impl SystemView {
     pub fn new(win: Win) -> Rc<dyn Page> {
         let root = gtk::Overlay::new();
         let (sc_e, main) = page_shell();
+        let (sc_t, touch_page) = page_shell();
         let (sc_x, extra) = page_shell();
         let stack = adw::ViewStack::new();
         stack.add_titled(&sc_e, Some("essentials"), &tr("Essentials"));
+        stack.add_titled(&sc_t, Some("touchscreen"), &tr("Touchscreen"));
         stack.add_titled(&sc_x, Some("extras"), &tr("Extras"));
         stack.set_vexpand(true);
         let pb = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -293,17 +316,37 @@ impl SystemView {
         let (mt, ms) = switch_tile("view-app-grid-symbolic", "Minimal Desktop", "Checking...");
         mt.head.append(&exp_badge());
         grid_add(&ge, &mt.root);
+        main.append(&ge);
+
+        // Touchscreen: only matters with a touch display. A row per value setting, then the switches.
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        // line up with the tile grid below (its children are inset a little)
+        rows.set_margin_start(3);
+        rows.set_margin_end(3);
+        let scales: Vec<(String, String)> = desktop::TEXT_SCALES.iter().map(|f| (scale_name(*f), format!("{:.0}%", f * 100.0))).collect();
+        let scale_refs: Vec<(&str, &str)> = scales.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let (tt, text_size) = choice_tile("zoom-in-symbolic", "Text Size", "In every app and the top bar.", &scale_refs);
+        rows.append(&tt.root);
+        let sizes = [("medium", "M"), ("large", "L"), ("xlarge", "XL")];
+        let (bt, top_bar) = choice_tile("go-top-symbolic", "Top Bar", "Taller, bigger icons.", &[&[("off", "Off")][..], &sizes].concat());
+        rows.append(&bt.root);
+        let (wt, win_buttons) = choice_tile("window-maximize-symbolic", "Window Buttons", "Title bar button size.", &[&[("standard", "Off")][..], &sizes].concat());
+        rows.append(&wt.root);
+        touch_page.append(&rows);
+        let gt = tile_grid();
+        let (et, extra_buttons) = switch_tile("view-restore-symbolic", "Minimize and Maximize", "Next to the close button.");
+        grid_add(&gt, &et.root);
+        let (ot, gnome_osk) = switch_tile("input-touchpad-symbolic", "Always Show Keyboard", "On every text field, not only after a touch.");
+        grid_add(&gt, &ot.root);
         // On/off and every keyboard setting live on its own page
         let (b_kb, keyboard) = nav_tile("input-keyboard-symbolic", &tr("SUIT Keyboard"));
         keyboard.set_sub(&tr("Checking..."));
         keyboard.head.append(&exp_badge());
-        grid_add(&ge, &b_kb);
-        main.append(&ge);
+        grid_add(&gt, &b_kb);
+        touch_page.append(&gt);
 
         // Extras
         let gx = tile_grid();
-        let (tt, touch) = switch_tile("touch-hand-symbolic", "Touchscreen Tweaks", "Enlarge top bar, controls, and keyboard.");
-        grid_add(&gx, &tt.root);
         let (b_fast, fast_boot) = nav_tile("thunderbolt-symbolic", &tr("Fast Boot"));
         grid_add(&gx, &b_fast);
         let (b_hw, hw_overlay) = nav_tile("preferences-desktop-wallpaper-symbolic", &tr("Hardware Overlay"));
@@ -342,7 +385,11 @@ impl SystemView {
             visuals,
             debloat,
             chromium,
-            touch,
+            text_size,
+            top_bar,
+            win_buttons,
+            extra_buttons,
+            gnome_osk,
             minimal: (mt, ms),
             keyboard,
             fast_boot,
@@ -381,13 +428,38 @@ impl SystemView {
             m.run_and_refresh(b, desktop::apply_desktop_visuals);
         });
         let m = me.clone();
-        me.touch.connect_active_notify(move |r| {
-            if m.updating.get() {
-                return;
+        me.text_size.connect_active_name_notify(move |g| {
+            let Some(n) = g.active_name().filter(|_| !m.updating.get()) else { return };
+            if let Ok(f) = n.parse::<f64>() {
+                desktop::set_text_scale(f);
             }
-            let (_, msg) = desktop::set_touch_scaling(r.is_active(), 1.2);
+        });
+        let m = me.clone();
+        me.top_bar.connect_active_name_notify(move |g| {
+            let Some(n) = g.active_name().filter(|_| !m.updating.get()) else { return };
+            let m2 = m.clone();
+            run_async(move || desktop::set_top_bar(&n), move |(_, msg)| {
+                m2.win.show_toast(&msg);
+                m2.clone().refresh();
+            });
+        });
+        let m = me.clone();
+        me.win_buttons.connect_active_name_notify(move |g| {
+            let Some(n) = g.active_name().filter(|_| !m.updating.get()) else { return };
+            let (_, msg) = desktop::set_window_button_size(&n);
             m.win.show_toast(&msg);
-            m.clone().refresh();
+        });
+        let m = me.clone();
+        me.extra_buttons.connect_active_notify(move |r| {
+            if !m.updating.get() {
+                desktop::set_extra_window_buttons(r.is_active());
+            }
+        });
+        let m = me.clone();
+        me.gnome_osk.connect_active_notify(move |r| {
+            if !m.updating.get() {
+                desktop::set_osk(r.is_active());
+            }
         });
         let m = me.clone();
         me.minimal.1.connect_active_notify(move |r| {
@@ -492,7 +564,13 @@ impl SystemView {
             &tr(if d.chromium { "Installed and ready for kiosk." } else { "Required for board display and kiosk." }),
             &tr("Install"),
         );
-        self.touch.set_active(d.touch);
+        let t = &d.touch;
+        let scale = desktop::TEXT_SCALES.iter().find(|f| (*f - t.text_scale).abs() < 0.01).map(|f| scale_name(*f));
+        self.text_size.set_active_name(scale.as_deref());
+        self.top_bar.set_active_name(Some(&t.top_bar));
+        self.win_buttons.set_active_name(Some(&t.window_buttons));
+        self.extra_buttons.set_active(t.extra_buttons);
+        self.gnome_osk.set_active(t.gnome_osk);
         self.minimal.1.set_active(d.minimal.0);
         self.minimal.0.set_sub(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
         let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;
