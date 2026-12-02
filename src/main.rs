@@ -13,6 +13,7 @@
 //!   suit kiosk-screens scene NAME                show a scene on the kiosk screens
 //!   suit kiosk-screens page CONNECTOR URL        set a kiosk screen's page in the scene shown now
 //!   suit kiosk-screens main CONNECTOR            make a display the main screen (primary, never a kiosk)
+//!   suit kiosk-screens mirror on|off             kiosk off, every screen mirrors the main one / back to the kiosk
 //!   suit kiosk-screens signin                    log in once in a browser window; the kiosk screens get it
 //!   suit wireless-screen --watch                 mirror or extend a plugged-in monitor onto the tablet screen
 //!   suit wireless-screen --remove                undo the Wireless Screen setup (also --status, --help)
@@ -188,6 +189,9 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
                     println!("  {} -> {}", cfg.screen(id).map_or(id.as_str(), |s| s.connector.as_str()), url);
                 }
             }
+            if cfg.mirror.is_some() {
+                println!("Mirroring: kiosk off, every screen shows the main screen");
+            }
             0
         }
         ["start"] => {
@@ -216,12 +220,14 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
             None => fail(format!("{} is not a kiosk screen", c)),
         },
         ["main", c] => ks::set_main(c, None).map_or_else(fail, |_| 0),
+        ["mirror", "on"] => ks::mirror_on().map_or_else(fail, |_| 0),
+        ["mirror", "off"] => ks::mirror_off().map_or_else(fail, |_| 0),
         ["signin"] => {
             println!("Log in in the browser window, then close it.");
             ks::sign_in().map_or_else(fail, |_| 0)
         }
         _ => {
-            eprintln!("suit kiosk-screens [start|stop|on CONNECTOR|off CONNECTOR|scene NAME|page CONNECTOR URL|main CONNECTOR|signin]");
+            eprintln!("suit kiosk-screens [start|stop|on CONNECTOR|off CONNECTOR|scene NAME|page CONNECTOR URL|main CONNECTOR|mirror on|off|signin]");
             2
         }
     }

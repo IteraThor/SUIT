@@ -7,11 +7,11 @@
 //! Chromium has its own profile, so it is its own process; the login comes from one sign-in profile, copied
 //! into each screen's profile before it starts. The SUIT Kiosk Screen Chrome
 //! extension in it keeps a port to `suit kiosk-host` open, which opens the page this file asks for.
-use super::display::{self, MutterState, PhysMonitor};
+use super::display::{self, LogicalConfig, MutterState, PhysMonitor};
 use super::i18n::tr;
 use super::util::{home, project_dir, read_json, self_exe, write_atomic, write_file};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,19 @@ pub struct Scene {
     pub pages: BTreeMap<String, String>,
 }
 
+/// One logical monitor of a saved display layout: position, scale, turn, primary, and (connector, mode id) of
+/// each display in it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SavedMonitor {
+    pub x: i32,
+    pub y: i32,
+    pub scale: f64,
+    pub trans: u32,
+    pub primary: bool,
+    pub monitors: Vec<(String, String)>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -95,6 +108,9 @@ pub struct Config {
     pub recent: Vec<String>,
     /// Texts the shell extension shows, in SUIT's language.
     pub labels: BTreeMap<String, String>,
+    /// Set while the kiosk is off and every display mirrors the main screen: the layout to go back to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Vec<SavedMonitor>>,
 }
 
 /// Lowercase letters, digits and single dashes.
@@ -329,6 +345,125 @@ pub fn master(st: &MutterState) -> Option<String> {
     pick_master(st, &touch_connectors(st))
 }
 
+// ---- mirror ----
+
+/// The layout now, to go back to after mirroring.
+pub fn saved_layout(st: &MutterState) -> Vec<SavedMonitor> {
+    let mode = |c: &String| st.monitors.iter().find(|m| &m.connector == c).and_then(|m| m.current.as_ref()).map(|m| m.id.clone()).unwrap_or_default();
+    st.logical
+        .iter()
+        .map(|lm| SavedMonitor { x: lm.x, y: lm.y, scale: lm.scale, trans: lm.trans, primary: lm.primary, monitors: lm.monitors.iter().map(|c| (c.clone(), mode(c))).collect() })
+        .collect()
+}
+
+/// Do two displays or more show the same picture now?
+pub fn is_mirrored(st: &MutterState) -> bool {
+    st.logical.iter().any(|lm| lm.monitors.len() > 1)
+}
+
+/// Every active display showing the main screen `main`: one logical monitor at the largest size they all have
+/// (the main screen's own size when they all have it), turned and scaled like the main screen. Mutter mirrors
+/// only displays of the same size. Err: what is missing.
+pub fn mirror_layout(st: &MutterState, main: &str) -> Result<Vec<LogicalConfig>, String> {
+    let active: Vec<&PhysMonitor> = st.monitors.iter().filter(|m| st.logical.iter().any(|lm| lm.monitors.contains(&m.connector))).collect();
+    let (Some(lm), Some(m)) = (st.logical.iter().find(|lm| lm.monitors.iter().any(|c| c == main)), active.iter().find(|m| m.connector == main)) else {
+        return Err(format!("{} is not an active display", main));
+    };
+    if active.len() < 2 {
+        return Err(tr("Only one screen is on: nothing to mirror."));
+    }
+    let cur = m.current.as_ref().map(|c| (c.w, c.h));
+    let mut sizes: Vec<(i32, i32)> = m.modes.iter().map(|x| (x.w, x.h)).collect();
+    sizes.sort_by_key(|(w, h)| std::cmp::Reverse(w * h));
+    let has = |p: &PhysMonitor, (w, h): (i32, i32)| p.modes.iter().any(|x| x.w == w && x.h == h);
+    let size = cur.into_iter().chain(sizes).find(|s| active.iter().all(|p| has(p, *s))).ok_or_else(|| tr("The screens have no size in common to mirror."))?;
+    // each display keeps its own mode when it has the size already, else the one with the highest rate
+    let mode_of = |p: &PhysMonitor| {
+        p.current.as_ref().filter(|c| (c.w, c.h) == size).or_else(|| p.modes.iter().filter(|x| (x.w, x.h) == size).max_by(|a, b| a.rate.total_cmp(&b.rate))).map(|x| x.id.clone())
+    };
+    let mut ordered = active.clone();
+    ordered.sort_by_key(|p| p.connector != main);
+    let phys = ordered.iter().filter_map(|p| Some((p.connector.clone(), mode_of(p)?, HashMap::new()))).collect();
+    let scale = if Some(size) == cur { lm.scale } else { 1.0 };
+    Ok(vec![(0, 0, scale, lm.trans, true, phys)])
+}
+
+/// The saved layout for the displays connected now: a display that is gone is left out (the rest move up to
+/// 0,0, as Mutter wants), one with a new mode list gets a mode of the same size, else its preferred one.
+pub fn restore_layout(saved: &[SavedMonitor], st: &MutterState) -> Vec<LogicalConfig> {
+    let mut out: Vec<LogicalConfig> = saved
+        .iter()
+        .filter_map(|lm| {
+            let phys: Vec<_> = lm
+                .monitors
+                .iter()
+                .filter_map(|(c, id)| {
+                    let m = st.monitors.iter().find(|m| &m.connector == c)?;
+                    let size = id.split('@').next().unwrap_or("");
+                    let mode = m.modes.iter().find(|x| &x.id == id).or_else(|| m.modes.iter().find(|x| format!("{}x{}", x.w, x.h) == size)).or_else(|| m.modes.iter().find(|x| x.preferred)).or(m.modes.first())?;
+                    Some((c.clone(), mode.id.clone(), HashMap::new()))
+                })
+                .collect();
+            (!phys.is_empty()).then(|| (lm.x, lm.y, lm.scale, lm.trans, lm.primary, phys))
+        })
+        .collect();
+    let (min_x, min_y) = (out.iter().map(|l| l.0).min().unwrap_or(0), out.iter().map(|l| l.1).min().unwrap_or(0));
+    for l in &mut out {
+        l.0 -= min_x;
+        l.1 -= min_y;
+    }
+    if !out.iter().any(|l| l.4) {
+        if let Some(first) = out.first_mut() {
+            first.4 = true;
+        }
+    }
+    out
+}
+
+/// `suit kiosk-screens mirror on`: close the kiosk pages and show the main screen on every display, to show
+/// something that is no web page. Temporary like the Wireless Screen's layouts: GNOME asks nothing, and the
+/// next login has the saved layout again.
+pub fn mirror_on() -> Result<(), String> {
+    let mut cfg = load();
+    if cfg.mirror.is_some() {
+        return Ok(());
+    }
+    let st = display::get_current_mutter_state(2).ok_or_else(|| tr("No monitors detected via GNOME Mutter"))?;
+    let main = master(&st).ok_or_else(|| tr("No monitors detected via GNOME Mutter"))?;
+    let lms = mirror_layout(&st, &main)?;
+    // saved first: the shell extension then stops placing kiosk pages (it minimizes them until they close)
+    cfg.mirror = Some(saved_layout(&st));
+    if !save(&mut cfg) {
+        return Err("could not save the kiosk screens".into());
+    }
+    if !display::apply_monitors_config(st.serial, 1, lms) {
+        cfg.mirror = None;
+        save(&mut cfg);
+        return Err(tr("Could not mirror the screens."));
+    }
+    log::info!("Kiosk off, every screen mirrors {}", main);
+    stop_all();
+    Ok(())
+}
+
+/// `suit kiosk-screens mirror off`: the layout from before, and the kiosk pages of the scene shown before.
+pub fn mirror_off() -> Result<(), String> {
+    let mut cfg = load();
+    let Some(saved) = cfg.mirror.clone() else { return Ok(()) };
+    let st = display::get_current_mutter_state(2).ok_or_else(|| tr("No monitors detected via GNOME Mutter"))?;
+    // still mirrored (no login or display change put the saved layout back meanwhile): back to it
+    if is_mirrored(&st) && !display::apply_monitors_config(st.serial, 1, restore_layout(&saved, &st)) {
+        return Err(tr("Could not put the screens back."));
+    }
+    cfg.mirror = None;
+    save(&mut cfg);
+    // let Mutter and the shell extension see the new layout before the pages open on it
+    std::thread::sleep(Duration::from_millis(800));
+    start();
+    log::info!("Mirroring off, kiosk scene {} back", cfg.scene);
+    Ok(())
+}
+
 // ---- files ----
 
 pub fn config_path() -> PathBuf {
@@ -365,7 +500,7 @@ pub fn load() -> Config {
 
 pub fn save(cfg: &mut Config) -> bool {
     cfg.suit = self_exe().display().to_string();
-    cfg.labels = [("scene", "Scene"), ("scenes", "Scenes")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect();
+    cfg.labels = [("scene", "Scene"), ("scenes", "Scenes"), ("mirror", "Mirror Touchscreen")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect();
     let text = serde_json::to_string_pretty(cfg).unwrap_or_default() + "\n";
     match write_atomic(config_path(), text.as_bytes()) {
         Ok(_) => true,
@@ -605,6 +740,9 @@ pub fn stop(id: &str) {
 /// Show each screen its page: a connected screen extension picks the change up by itself; otherwise the
 /// browser restarts with the page (its login stays in the profile). Screens not connected now are skipped.
 pub fn deliver(cfg: &Config, ids: &[String]) {
+    if cfg.mirror.is_some() {
+        return; // the kiosk is off while mirroring; it comes back with the page in the config
+    }
     let st = display::get_current_mutter_state(2);
     let run = running();
     for id in ids {
@@ -631,6 +769,14 @@ pub fn start() -> usize {
     }
     write_kiosk_app();
     let st = display::get_current_mutter_state(10);
+    if cfg.mirror.is_some() {
+        if st.as_ref().is_some_and(is_mirrored) {
+            return 0; // the kiosk is off while mirroring
+        }
+        // a login or a display change put a layout back: mirroring is over
+        cfg.mirror = None;
+        save(&mut cfg);
+    }
     if let Some(st) = &st {
         if cfg.resolve(&st.monitors) {
             save(&mut cfg);
@@ -658,10 +804,20 @@ pub fn start() -> usize {
     n
 }
 
-/// Close every kiosk screen browser.
+/// Close every kiosk screen browser, all at once, and wait up to 5 s for them to go.
 pub fn stop_all() {
-    for id in running().keys() {
-        stop(id);
+    let run = running();
+    for pid in run.values() {
+        unsafe {
+            libc::kill(*pid, libc::SIGTERM);
+        }
+    }
+    let t = Instant::now();
+    while run.values().any(|p| alive(*p)) && t.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    for id in run.keys() {
+        log::info!("Kiosk screen {}: browser closed", id);
     }
 }
 
@@ -755,6 +911,10 @@ pub fn switch_scene(name: &str) -> Result<(), String> {
     let mut cfg = load();
     let changed = cfg.switch_scene(name).ok_or_else(|| format!("no scene named {}", name))?;
     save(&mut cfg);
+    if cfg.mirror.is_some() {
+        // a scene picked while mirroring ends it
+        return mirror_off();
+    }
     deliver(&cfg, &changed);
     log::info!("Kiosk scene {}", name);
     Ok(())

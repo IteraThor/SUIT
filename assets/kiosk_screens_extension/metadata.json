@@ -1,6 +1,6 @@
 {
   "name": "SUIT Kiosk Screens",
-  "description": "Keeps each SUIT kiosk page fullscreen on its screen and every other window on the touchscreen. Adds a button per scene to quick settings.",
+  "description": "Keeps each SUIT kiosk page fullscreen on its screen and every other window on the touchscreen. Adds a button per scene and a mirror switch to quick settings.",
   "uuid": "kiosk-screens@suit",
   "shell-version": [
     "49",

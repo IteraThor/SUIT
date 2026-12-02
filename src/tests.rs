@@ -617,6 +617,47 @@ fn kiosk_screens_follow_their_display_and_primary_is_main() {
 }
 
 #[test]
+fn kiosk_mirror_uses_a_shared_size_and_goes_back() {
+    use crate::core::display::{LogicalMonitor, Mode, MutterState, PhysMonitor};
+    use crate::core::kiosk_screens::{is_mirrored, mirror_layout, restore_layout, saved_layout};
+    let mode = |w: i32, h: i32, rate: f64, cur: bool| Mode { id: format!("{}x{}@{:.3}", w, h, rate), w, h, rate, preferred: cur };
+    let mon = |c: &str, modes: Vec<Mode>| PhysMonitor { connector: c.into(), vendor: "V".into(), product: c.into(), serial: String::new(), display_name: String::new(), current: modes.iter().find(|m| m.preferred).cloned(), modes };
+    // .211: a 16:10 touchscreen and a TV without 1920x1200
+    let touch = mon("DP-2", vec![mode(1920, 1200, 59.95, true), mode(1920, 1080, 60.0, false), mode(1680, 1050, 60.0, false)]);
+    let tv = mon("HDMI-1", vec![mode(1920, 1080, 50.0, false), mode(1920, 1080, 60.0, true), mode(1680, 1050, 60.0, false)]);
+    let lm = |c: &str, x, primary| LogicalMonitor { x, y: 0, scale: 1.0, trans: 0, primary, monitors: vec![c.into()] };
+    let st = MutterState { serial: 3, monitors: vec![tv.clone(), touch.clone()], logical: vec![lm("DP-2", 0, true), lm("HDMI-1", 1920, false)], logical_layout: true };
+    assert!(!is_mirrored(&st));
+    let m = mirror_layout(&st, "DP-2").unwrap();
+    assert_eq!(m.len(), 1);
+    let (x, y, scale, _, primary, phys) = &m[0];
+    assert_eq!((*x, *y, *scale, *primary), (0, 0, 1.0, true));
+    // the main screen first, both at the largest shared size, the TV keeps its 60 Hz mode
+    let ids: Vec<(&str, &str)> = phys.iter().map(|(c, id, _)| (c.as_str(), id.as_str())).collect();
+    assert_eq!(ids, vec![("DP-2", "1920x1080@60.000"), ("HDMI-1", "1920x1080@60.000")]);
+    // a shared size the main screen has now keeps its scale and turn
+    let turned = MutterState { logical: vec![LogicalMonitor { scale: 1.25, trans: 1, ..lm("DP-2", 0, true) }, lm("HDMI-1", 1200, false)], monitors: vec![touch.clone(), mon("HDMI-1", vec![mode(1920, 1200, 60.0, true)])], ..st.clone() };
+    let m = mirror_layout(&turned, "DP-2").unwrap();
+    assert_eq!((m[0].2, m[0].3), (1.25, 1));
+    // nothing to mirror, no shared size
+    let alone = MutterState { logical: vec![lm("DP-2", 0, true)], ..st.clone() };
+    assert!(mirror_layout(&alone, "DP-2").is_err());
+    let odd = MutterState { monitors: vec![touch.clone(), mon("HDMI-1", vec![mode(3840, 2160, 60.0, true)])], ..st.clone() };
+    assert!(mirror_layout(&odd, "DP-2").is_err());
+
+    // back: the saved layout as it was
+    let saved = saved_layout(&st);
+    let back = restore_layout(&saved, &st);
+    let back: Vec<(i32, bool, &str, &str)> = back.iter().map(|l| (l.0, l.4, l.5[0].0.as_str(), l.5[0].1.as_str())).collect();
+    assert_eq!(back, vec![(0, true, "DP-2", "1920x1200@59.950"), (1920, false, "HDMI-1", "1920x1080@60.000")]);
+    // the touchscreen unplugged meanwhile: the TV alone, moved to 0,0 and primary
+    let only_tv = MutterState { monitors: vec![tv], ..st.clone() };
+    let back = restore_layout(&saved, &only_tv);
+    assert_eq!(back.len(), 1);
+    assert_eq!((back[0].0, back[0].4, back[0].5[0].0.as_str()), (0, true, "HDMI-1"));
+}
+
+#[test]
 fn extension_install_copies_subfolders() {
     // The keyboard extension keeps its icons in a subfolder
     let base = std::env::temp_dir().join(format!("suit-ext-install-{}", std::process::id()));

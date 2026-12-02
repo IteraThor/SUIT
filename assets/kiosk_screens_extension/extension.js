@@ -21,6 +21,7 @@ const RELOAD_DELAY_MS = 120;
 // a new window is placed once shown, or after this at the latest
 const SHOW_TIMEOUT_MS = 1500;
 const SCENES_ICON = 'video-display-symbolic';
+const MIRROR_ICON = 'view-mirror-symbolic';
 // scene buttons per row in the scenes card
 const SCENES_PER_ROW = 3;
 
@@ -118,13 +119,25 @@ class ConfigState {
         this._notify();
     }
 
-    /* Run `suit kiosk-screens ARGS`, which updates the config. */
+    /* Run `suit kiosk-screens ARGS`, which updates the config. Afterwards the config is read again (a patch
+       that did not happen goes), and an error shows as a notification. */
     runSuit(args) {
         if (!this.cfg.suit)
             return;
         try {
-            Gio.Subprocess.new([this.cfg.suit, 'kiosk-screens', ...args],
-                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+            const proc = Gio.Subprocess.new([this.cfg.suit, 'kiosk-screens', ...args],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                let err = '';
+                try {
+                    [, , err] = p.communicate_utf8_finish(res);
+                } catch (e) {
+                    err = e.message;
+                }
+                if (!p.get_successful() && err?.trim())
+                    Main.notify('SUIT', err.trim().split('\n').at(-1));
+                this._queueReload();
+            });
         } catch (e) {
             console.warn(`${LOG_PREFIX} could not run SUIT: ${e.message}`);
         }
@@ -167,7 +180,8 @@ class ConfigState {
 function kioskMonitors(cfg) {
     const manager = global.backend.get_monitor_manager();
     const kiosk = new Map();
-    for (const screen of cfg.screens ?? []) {
+    // while mirroring the kiosk is off and every screen shows the desktop
+    for (const screen of cfg.mirror ? [] : cfg.screens ?? []) {
         const index = screen.connector ? manager.get_monitor_for_connector(screen.connector) : -1;
         if (index >= 0)
             kiosk.set(screen.id, index);
@@ -372,6 +386,28 @@ class ScenesCard extends QuickSettingsItem {
         box.add_child(this._rows);
         this.set_child(box);
         this.buttons = [];
+        this.mirrorButton = null;
+    }
+
+    /* A last row with one switch: kiosk off and the touchscreen on every screen, lit while on. */
+    addMirror(label, onTap) {
+        const row = new St.BoxLayout({ x_expand: true, style_class: 'suit-scenes-row' });
+        const content = new St.BoxLayout({ x_align: Clutter.ActorAlign.CENTER, style_class: 'suit-scene-content' });
+        content.add_child(new St.Icon({ icon_name: MIRROR_ICON, style_class: 'suit-mirror-icon', y_align: Clutter.ActorAlign.CENTER }));
+        const text = new St.Label({ text: label, style_class: 'suit-scene-name', y_align: Clutter.ActorAlign.CENTER });
+        content.add_child(text);
+        this.mirrorButton = new St.Button({ style_class: 'suit-scene-button', x_expand: true, can_focus: true, toggle_mode: false, child: content });
+        this.mirrorButton.label_actor = text;
+        this.mirrorButton.connect('clicked', onTap);
+        row.add_child(this.mirrorButton);
+        this._rows.add_child(row);
+    }
+
+    setMirror(on) {
+        if (on)
+            this.mirrorButton?.add_style_pseudo_class('checked');
+        else
+            this.mirrorButton?.remove_style_pseudo_class('checked');
     }
 
     setScenes(names, onPick) {
@@ -424,13 +460,23 @@ class ScenesMenu {
         qs.addExternalIndicator(this._indicator);
         this._sync(this._state.cfg);
         this._state.listen(cfg => this._sync(cfg));
+        // the mirror switch shows with a second screen
+        Main.layoutManager.connectObject('monitors-changed', () => this._sync(this._state.cfg), this);
+    }
+
+    _toggleMirror() {
+        this._qs.menu.close();
+        const on = !this._state.cfg.mirror;
+        this._state.patch({ mirror: on ? [] : null });
+        this._state.runSuit(['mirror', on ? 'on' : 'off']);
     }
 
     _pick(name) {
         this._qs.menu.close();
-        if (this._state.cfg.scene === name)
+        // a scene tapped while mirroring ends it, the scene shown before too
+        if (this._state.cfg.scene === name && !this._state.cfg.mirror)
             return;
-        this._state.patch({ scene: name });
+        this._state.patch({ scene: name, mirror: null });
         this._state.runSuit(['scene', name]);
     }
 
@@ -439,8 +485,9 @@ class ScenesMenu {
             return;
         const scenes = (cfg.screens ?? []).length > 0 ? (cfg.scenes ?? []).map(s => s.name) : [];
         const title = cfg.labels?.scenes ?? 'Scenes';
+        const mirror = scenes.length > 0 && (!!cfg.mirror || global.display.get_n_monitors() > 1) ? cfg.labels?.mirror ?? 'Mirror Touchscreen' : '';
         // rebuilt only when the list changes; the lit one follows the config
-        const key = JSON.stringify([scenes, title]);
+        const key = JSON.stringify([scenes, title, mirror]);
         if (key !== this._shown) {
             this._shown = key;
             this._card?.destroy();
@@ -449,16 +496,21 @@ class ScenesMenu {
             if (scenes.length > 0) {
                 this._card = new ScenesCard(title);
                 this._card.setScenes(scenes, name => this._pick(name));
+                if (mirror)
+                    this._card.addMirror(mirror, () => this._toggleMirror());
                 this._indicator.quickSettingsItems.push(this._card);
                 // where GNOME puts external tiles, the full width: after SUIT's Autodarts and AutoGlow buttons
                 this._qs.menu.insertItemBefore(this._card, this._qs._backgroundApps?.quickSettingsItems?.at(-1) ?? null, 2);
             }
         }
-        this._card?.setShown(cfg.scene);
+        // while mirroring no scene is shown; a tap on one ends the mirroring
+        this._card?.setShown(cfg.mirror ? '' : cfg.scene);
+        this._card?.setMirror(!!cfg.mirror);
     }
 
     destroy() {
         this._cancelWait();
+        Main.layoutManager.disconnectObject(this);
         if (!this._indicator)
             return;
         this._card?.destroy();
