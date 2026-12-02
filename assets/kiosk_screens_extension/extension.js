@@ -22,6 +22,7 @@ const RELOAD_DELAY_MS = 120;
 const SHOW_TIMEOUT_MS = 1500;
 const SCENES_ICON = 'video-display-symbolic';
 const MIRROR_ICON = 'view-mirror-symbolic';
+const MIRROR_CHECK_MS = 3000;
 // scene buttons per row in the scenes card
 const SCENES_PER_ROW = 3;
 
@@ -128,6 +129,8 @@ class ConfigState {
             const proc = Gio.Subprocess.new([this.cfg.suit, 'kiosk-screens', ...args],
                 Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE);
             proc.communicate_utf8_async(null, null, (p, res) => {
+                if (this._destroyed)
+                    return;
                 let err = '';
                 try {
                     [, , err] = p.communicate_utf8_finish(res);
@@ -165,6 +168,7 @@ class ConfigState {
     }
 
     destroy() {
+        this._destroyed = true;
         if (this._reloadId)
             GLib.source_remove(this._reloadId);
         this._reloadId = 0;
@@ -442,6 +446,39 @@ class ScenesCard extends QuickSettingsItem {
     }
 });
 
+/* Ends the mirroring when the screens no longer show the same picture: the TV was switched off and on again,
+   another screen was plugged in, or the layout was changed in GNOME Settings. The kiosk then comes back.
+   With the TV only gone, mirroring stays on until it is back. */
+class MirrorWatch {
+    constructor(state) {
+        this._state = state;
+        this._checkId = 0;
+        Main.layoutManager.connectObject('monitors-changed', () => this._queue(), this);
+    }
+
+    // later: SUIT itself changes the layout and the config one after the other
+    _queue() {
+        if (this._checkId)
+            GLib.source_remove(this._checkId);
+        this._checkId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, MIRROR_CHECK_MS, () => {
+            this._checkId = 0;
+            // an empty list is the menu's own patch, SUIT is still at it
+            if (this._state.cfg.mirror?.length > 0 && global.display.get_n_monitors() > 1) {
+                this._state.patch({ mirror: null });
+                this._state.runSuit(['mirror', 'off']);
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    destroy() {
+        if (this._checkId)
+            GLib.source_remove(this._checkId);
+        this._checkId = 0;
+        Main.layoutManager.disconnectObject(this);
+    }
+}
+
 class ScenesMenu {
     constructor(state) {
         this._state = state;
@@ -525,6 +562,7 @@ const PARTS = {
     'window guard': WindowGuard,
     'dialog guard': DialogGuard,
     'scenes menu': ScenesMenu,
+    'mirror watch': MirrorWatch,
 };
 
 export default class KioskScreensExtension extends Extension {

@@ -448,8 +448,17 @@ pub fn mirror_on() -> Result<(), String> {
 
 /// `suit kiosk-screens mirror off`: the layout from before, and the kiosk pages of the scene shown before.
 pub fn mirror_off() -> Result<(), String> {
+    if end_mirror()? {
+        start();
+        log::info!("Mirroring off, kiosk scene {} back", load().scene);
+    }
+    Ok(())
+}
+
+/// Put the layout from before mirroring back, without starting the kiosk pages. False: was not mirroring.
+fn end_mirror() -> Result<bool, String> {
     let mut cfg = load();
-    let Some(saved) = cfg.mirror.clone() else { return Ok(()) };
+    let Some(saved) = cfg.mirror.clone() else { return Ok(false) };
     let st = display::get_current_mutter_state(2).ok_or_else(|| tr("No monitors detected via GNOME Mutter"))?;
     // still mirrored (no login or display change put the saved layout back meanwhile): back to it
     if is_mirrored(&st) && !display::apply_monitors_config(st.serial, 1, restore_layout(&saved, &st)) {
@@ -459,9 +468,7 @@ pub fn mirror_off() -> Result<(), String> {
     save(&mut cfg);
     // let Mutter and the shell extension see the new layout before the pages open on it
     std::thread::sleep(Duration::from_millis(800));
-    start();
-    log::info!("Mirroring off, kiosk scene {} back", cfg.scene);
-    Ok(())
+    Ok(true)
 }
 
 // ---- files ----
@@ -498,9 +505,14 @@ pub fn load() -> Config {
         .unwrap_or_default()
 }
 
+/// The texts the shell extension shows, in SUIT's language.
+fn labels() -> BTreeMap<String, String> {
+    [("scene", "Scene"), ("scenes", "Scenes"), ("mirror", "Mirror Touchscreen")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect()
+}
+
 pub fn save(cfg: &mut Config) -> bool {
     cfg.suit = self_exe().display().to_string();
-    cfg.labels = [("scene", "Scene"), ("scenes", "Scenes"), ("mirror", "Mirror Touchscreen")].iter().map(|(k, v)| (k.to_string(), tr(v))).collect();
+    cfg.labels = labels();
     let text = serde_json::to_string_pretty(cfg).unwrap_or_default() + "\n";
     match write_atomic(config_path(), text.as_bytes()) {
         Ok(_) => true,
@@ -768,6 +780,9 @@ pub fn start() -> usize {
         return 0;
     }
     write_kiosk_app();
+    if cfg.labels != labels() {
+        save(&mut cfg); // saved by an older SUIT, without the newer texts
+    }
     let st = display::get_current_mutter_state(10);
     if cfg.mirror.is_some() {
         if st.as_ref().is_some_and(is_mirrored) {
@@ -874,16 +889,25 @@ pub enum Outcome {
 
 /// Make the display on `connector` a kiosk screen (or a normal one again).
 pub fn set_kiosk(connector: &str, on: bool) -> Result<Outcome, String> {
+    // without a kiosk screen the menu has no switch to end the mirroring
+    let mirrored = end_mirror()?;
     let st = display::get_current_mutter_state(2).ok_or_else(|| tr("No monitors detected via GNOME Mutter"))?;
     let mut cfg = load();
     if !on {
-        let Some(id) = cfg.screen_on(connector).map(|s| s.id.clone()) else { return Ok(Outcome::Done) };
+        let Some(id) = cfg.screen_on(connector).map(|s| s.id.clone()) else {
+            if mirrored {
+                start();
+            }
+            return Ok(Outcome::Done);
+        };
         stop(&id);
         cfg.remove_screen(&id);
         save(&mut cfg);
         if cfg.screens.is_empty() {
             write_autostart(false);
             super::desktop::disable_extension(super::desktop::KIOSK_SCREENS_UUID);
+        } else if mirrored {
+            start();
         }
         log::info!("Kiosk screen {} ({}) is a desktop screen again", id, connector);
         return Ok(Outcome::Done);
