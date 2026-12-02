@@ -1,0 +1,10 @@
+# Written by SUIT Performance Tweaks: keep CPU cores out of deep sleep (C6 and deeper).
+# C1/C1E (wake-up <= 10 us) stay allowed. The limit holds while this service runs.
+[Unit]
+Description=SUIT: no deep CPU sleep states (faster touch response)
+
+[Service]
+ExecStart=/bin/sh -c 'exec 3>/dev/cpu_dma_latency && printf 64 >&3 && exec sleep infinity'
+
+[Install]
+WantedBy=multi-user.target

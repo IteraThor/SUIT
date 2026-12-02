@@ -1,0 +1,33 @@
+<!doctype html><html><head><meta charset="utf-8"><title>scroll</title>
+<style>
+body{margin:0;font:18px/1.45 system-ui,sans-serif;background:#0d1b2a;color:#e0e6ef}
+header{position:sticky;top:0;z-index:2;height:80px;display:flex;align-items:center;padding:0 40px;font-size:28px;font-weight:700;
+ background:rgba(13,27,42,.6);backdrop-filter:blur(12px);border-bottom:1px solid #ffffff22}
+main{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;padding:24px 40px}
+.card{border-radius:18px;padding:22px;background:linear-gradient(135deg,#1b3a5c,#11263d 60%,#2a1b3d);box-shadow:0 8px 24px #0008, inset 0 1px 0 #ffffff1a}
+.card img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;margin-bottom:12px}
+.card h3{margin:0 0 8px;font-size:22px}.row{display:flex;gap:12px;align-items:center}
+.badge{border-radius:999px;padding:3px 12px;border:1px solid #3ddc97;color:#3ddc97;font-size:14px}
+svg{flex:none}.bar{height:8px;border-radius:4px;background:linear-gradient(90deg,#3ddc97,#2f80ed);margin-top:10px}
+</style></head><body><header>Turniere &amp; Spiele</header><main id="m"></main>
+<script>
+const m = document.getElementById('m'); let h = '';
+// 16 different 960x540 'photos' (noise + gradients), like the hero images of a real page
+const imgs = [];
+for (let k = 0; k < 16; k++) {
+  const cv = document.createElement('canvas'); cv.width = 960; cv.height = 540; const g = cv.getContext('2d');
+  const gr = g.createLinearGradient(0, 0, 960, 540); gr.addColorStop(0, `hsl(${k * 22},70%,45%)`); gr.addColorStop(1, `hsl(${k * 22 + 120},60%,25%)`);
+  g.fillStyle = gr; g.fillRect(0, 0, 960, 540);
+  const d = g.getImageData(0, 0, 960, 540); let s = k + 1;
+  for (let i = 0; i < d.data.length; i += 4) { s = (s * 1103515245 + 12345) & 0x7fffffff; const n = (s >> 16) % 60 - 30; d.data[i] += n; d.data[i + 1] += n; d.data[i + 2] += n; }
+  g.putImageData(d, 0, 0);
+  for (let c = 0; c < 30; c++) { g.beginPath(); g.arc((c * 197 + k * 31) % 960, (c * 89 + k * 17) % 540, 20 + (c * 13) % 90, 0, 7); g.fillStyle = `hsla(${(c * 40 + k * 10) % 360},80%,60%,.35)`; g.fill(); }
+  imgs.push(cv.toDataURL('image/jpeg', 0.85));
+}
+for (let i = 0; i < 240; i++) {
+  h += `<div class="card"><img src="${imgs[i % 16]}" alt=""><div class="row"><svg width="48" height="48" viewBox="0 0 48 48"><circle cx="24" cy="24" r="22" fill="none" stroke="#3ddc97" stroke-width="3"/><circle cx="24" cy="24" r="${6 + i % 12}" fill="#2f80ed"/></svg>
+  <div><h3>Turnier ${i + 1}</h3><span class="badge">Offen</span> <span class="badge">501 · First to ${1 + i % 5} Legs</span></div></div>
+  <p>Single In · Double Out · Bull Off. Beginnt in ${i % 60}m ${(i * 7) % 60}s. ${i % 32}/32 Spieler angemeldet.</p><div class="bar" style="width:${20 + (i * 13) % 80}%"></div></div>`;
+}
+m.innerHTML = h;
+</script></body></html>

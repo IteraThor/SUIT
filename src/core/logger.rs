@@ -31,11 +31,15 @@ impl SuitLogger {
 }
 
 impl log::Log for SuitLogger {
-    fn enabled(&self, _m: &Metadata) -> bool {
-        true
+    /// Debug lines only from SUIT itself: the HTTP and TLS libraries write dozens a minute
+    fn enabled(&self, m: &Metadata) -> bool {
+        m.level() <= Level::Info || m.target() == "suit" || m.target().starts_with("suit::")
     }
 
     fn log(&self, record: &Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
         let ts = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         let target = record.target().trim_start_matches("suit::").replace("::", ".");
         let line = format!(

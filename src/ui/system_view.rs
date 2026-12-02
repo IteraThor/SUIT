@@ -7,7 +7,7 @@ use super::hw_overlay_view::summarize_hw_overlay;
 use super::camera_widgets::{opts, segmented};
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
-use crate::core::{boot, debloat, desktop, keyring, power, system, util};
+use crate::core::{boot, debloat, desktop, keyring, performance, power, system, util, video_drivers};
 use adw::prelude::*;
 use gtk::cairo;
 use std::cell::Cell;
@@ -26,14 +26,32 @@ pub fn summarize_minimal_desktop(enabled: bool, relogin: bool) -> String {
     })
 }
 
+/// One-line state for the Performance Tweaks switch.
+pub fn summarize_performance(s: &performance::Status) -> String {
+    if let (false, Some(pc)) = (s.some, s.tested_pc) {
+        return trf("Off. Recommended for this {pc}.", &[("pc", &pc)]);
+    }
+    tr(if s.all() && s.restart_browser {
+        "On. Restart the browser once to finish."
+    } else if s.all() {
+        "On. Faster touch response and disk reads."
+    } else if s.some {
+        "Partly on. Turn on to apply the rest."
+    } else {
+        "Off. Faster touch response and disk reads."
+    })
+}
+
 struct Data {
     status: power::Step1Status,
     keyring_blank: bool,
     bloat: Vec<String>,
     chromium: bool,
+    video: (bool, bool),
     discord: bool,
     visuals_ok: bool,
     touch: desktop::TouchSettings,
+    perf: performance::Status,
     minimal: (bool, bool),
     keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
@@ -147,8 +165,7 @@ pub struct SystemView {
     lbl_step: gtk::Label,
     lbl_detail: gtk::Label,
     pbar: gtk::ProgressBar,
-    power: Tile,
-    power_check: gtk::Box,
+    power: Fix,
     autologin: gtk::Switch,
     blanking: gtk::Switch,
     keyring: Fix,
@@ -160,6 +177,8 @@ pub struct SystemView {
     win_buttons: adw::ToggleGroup,
     extra_buttons: gtk::Switch,
     gnome_osk: gtk::Switch,
+    video: Fix,
+    perf: (Tile, gtk::Switch),
     minimal: (Tile, gtk::Switch),
     keyboard: Tile,
     fast_boot: Tile,
@@ -186,9 +205,11 @@ impl Page for SystemView {
                 keyring_blank: keyring::is_keyring_blank_or_unlocked(None).0,
                 bloat: debloat::get_installed_bloatware(None),
                 chromium: debloat::is_app_installed("chromium"),
+                video: video_drivers::get_status(),
                 discord: debloat::is_discord_installed(),
                 visuals_ok: desktop::get_visuals_status().all_ok,
                 touch: desktop::get_touch_settings(),
+                perf: performance::get_status(),
                 minimal: (desktop::is_minimal_desktop_enabled(), desktop::minimal_desktop_needs_relogin()),
                 keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
@@ -265,7 +286,7 @@ impl SystemView {
         stage.add_css_class("ks-stage");
         stage.add_css_class("hero");
         stage.set_margin_top(4);
-        let ring_val = Rc::new(Cell::new((0, 7)));
+        let ring_val = Rc::new(Cell::new((0, 8)));
         let ring = progress_ring(132, ring_val.clone());
         ring.set_margin_start(24);
         stage.append(&ring);
@@ -290,11 +311,8 @@ impl SystemView {
         main.append(&stage);
 
         let ge = tile_grid();
-        let power = tile("power-profile-performance-symbolic", &tr("Power Profile"));
-        let power_check = check_badge();
-        power_check.set_visible(false);
-        power.end.append(&power_check);
-        grid_add(&ge, &power.root);
+        let power = Fix::new("power-profile-performance-symbolic", "Power Profile");
+        grid_add(&ge, &power.tile.root);
         let (al, autologin) = switch_tile("avatar-default-symbolic", "Automatic Login", "Bypass password prompt when turning on.");
         grid_add(&ge, &al.root);
         let (bl, blanking) = switch_tile("video-display-symbolic", "Display Always On", "Keep screen lit continuously.");
@@ -307,6 +325,8 @@ impl SystemView {
         grid_add(&ge, &debloat.tile.root);
         let chromium = Fix::new("web-browser-symbolic", "Chromium Web Browser");
         grid_add(&ge, &chromium.tile.root);
+        let video = Fix::new("video-x-generic-symbolic", "RPM Fusion Drivers");
+        grid_add(&ge, &video.tile.root);
         let exp_badge = || {
             let exp = gtk::Image::from_icon_name("applications-science-symbolic");
             exp.add_css_class("ks-exp");
@@ -347,6 +367,8 @@ impl SystemView {
 
         // Extras
         let gx = tile_grid();
+        let (pt, perf) = switch_tile("system-run-symbolic", "Performance Tweaks", "Checking...");
+        grid_add(&gx, &pt.root);
         let (b_fast, fast_boot) = nav_tile("thunderbolt-symbolic", &tr("Fast Boot"));
         grid_add(&gx, &b_fast);
         let (b_hw, hw_overlay) = nav_tile("preferences-desktop-wallpaper-symbolic", &tr("Hardware Overlay"));
@@ -378,7 +400,6 @@ impl SystemView {
             lbl_detail,
             pbar,
             power,
-            power_check,
             autologin,
             blanking,
             keyring,
@@ -390,6 +411,8 @@ impl SystemView {
             win_buttons,
             extra_buttons,
             gnome_osk,
+            video,
+            perf: (pt, perf),
             minimal: (mt, ms),
             keyboard,
             fast_boot,
@@ -420,6 +443,8 @@ impl SystemView {
             }
             power_toggle(&m, r.is_active(), false);
         });
+        let m = me.clone();
+        me.power.btn.connect_clicked(move |b| m.run_and_refresh(b, power::apply_performance_profile));
         let m = me.clone();
         me.keyring.btn.connect_clicked(move |_| m.on_keyring());
         let m = me.clone();
@@ -462,6 +487,22 @@ impl SystemView {
             }
         });
         let m = me.clone();
+        me.perf.1.connect_active_notify(move |r| {
+            if m.updating.get() {
+                return;
+            }
+            r.set_sensitive(false);
+            let (m, r, on) = (m.clone(), r.clone(), r.is_active());
+            run_async(
+                move || performance::set_performance_tweaks(on),
+                move |(_, msg)| {
+                    r.set_sensitive(true);
+                    m.win.show_toast(&msg);
+                    m.clone().refresh();
+                },
+            );
+        });
+        let m = me.clone();
         me.minimal.1.connect_active_notify(move |r| {
             if m.updating.get() {
                 return;
@@ -487,6 +528,11 @@ impl SystemView {
         me.chromium.btn.connect_clicked(move |b| {
             m.win.show_toast("Installing Chromium in background...");
             m.run_and_refresh(b, debloat::install_chromium);
+        });
+        let m = me.clone();
+        me.video.btn.connect_clicked(move |b| {
+            m.win.show_toast("Installing video drivers in background...");
+            m.run_and_refresh(b, video_drivers::install_video_drivers);
         });
         let m = me.clone();
         me.discord.btn.connect_clicked(move |b| {
@@ -519,6 +565,7 @@ impl SystemView {
             (d.visuals_ok, "Appearance and Theme"),
             (d.bloat.is_empty(), "Remove Unused Apps"),
             (d.chromium, "Chromium Web Browser"),
+            (d.video.1, "RPM Fusion Drivers"),
         ];
         let done = essentials.iter().filter(|e| e.0).count();
         let missing: Vec<String> = essentials.iter().filter(|e| !e.0).map(|e| tr(e.1)).collect();
@@ -533,8 +580,11 @@ impl SystemView {
         }
         self.btn_apply_all.set_visible(!missing.is_empty());
 
-        self.power.set_sub(&tr(if s.profile_ok { "Active: Performance" } else { "Active: Default/Powersave" }));
-        self.power_check.set_visible(s.profile_ok);
+        self.power.set(
+            s.profile_ok,
+            &tr(if s.profile_ok { "Active: Performance" } else { "Not at full speed yet." }),
+            &tr("Apply"),
+        );
         self.autologin.set_active(s.autologin_ok);
         self.blanking.set_active(s.power_ok);
         self.keyring_blank.set(d.keyring_blank);
@@ -571,6 +621,24 @@ impl SystemView {
         self.win_buttons.set_active_name(Some(&t.window_buttons));
         self.extra_buttons.set_active(t.extra_buttons);
         self.gnome_osk.set_active(t.gnome_osk);
+        let (needed, video_ok) = d.video;
+        self.video.set(
+            video_ok,
+            &tr(if !needed {
+                "Not needed for this graphics chip."
+            } else if video_ok {
+                "Installed: the GPU decodes H.264 and HEVC video."
+            } else {
+                "Smoother video with less CPU: H.264 decoded by the GPU."
+            }),
+            &tr("Install"),
+        );
+        self.perf.1.set_active(d.perf.all());
+        self.perf.0.set_sub(&summarize_performance(&d.perf));
+        // only on the PCs it was measured on; elsewhere still shown while something is on, so it can be turned off
+        if let Some(c) = self.perf.0.root.parent() {
+            c.set_visible(d.perf.tested_pc.is_some() || d.perf.some);
+        }
         self.minimal.1.set_active(d.minimal.0);
         self.minimal.0.set_sub(&summarize_minimal_desktop(d.minimal.0, d.minimal.1));
         let (kb_on, kb_relogin, kb_cfg) = &d.keyboard;
@@ -586,7 +654,7 @@ impl SystemView {
     fn on_apply_all(self: &Rc<Self>) {
         let d = alert(
             &tr("Use Touchscreen Tweaks?"),
-            &tr("Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium.\n\nWill you be using a touchscreen display on this system?"),
+            &tr("Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?"),
             &[("cancel", &tr("Cancel")), ("no", &tr("No, Standard Display")), ("yes", &tr("Yes, Touchscreen"))],
             Some("yes"),
             None,

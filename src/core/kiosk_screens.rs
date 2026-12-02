@@ -572,7 +572,7 @@ pub fn set_shown_page(id: &str, url: &str) {
 /// The kiosk-screens shell extension is running. Without it a kiosk page would open fullscreen wherever GNOME
 /// puts it, often on the touchscreen, and cover it: then no kiosk page is started at all.
 pub fn guard_active() -> bool {
-    super::upgrade::extension_state(super::desktop::KIOSK_SCREENS_UUID).as_deref() == Some("ACTIVE")
+    super::desktop::extension_state(super::desktop::KIOSK_SCREENS_UUID) == Some("ACTIVE")
 }
 
 /// Is `connector` the main screen (GNOME's primary display) now?

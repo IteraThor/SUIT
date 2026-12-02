@@ -59,6 +59,12 @@ export default class SuitOskExtension extends Extension {
         this._lastTouch = null;
         this._touchMonitor = -1;
 
+        // GNOME's keyboard box tracks hover, which nothing reads: every touch down and up then
+        // restyles and repaints the whole keyboard inside it (two full repaints per tap)
+        const box = Main.layoutManager.keyboardBox;
+        this._boxHover = box.track_hover;
+        box.track_hover = false;
+
         this._lastCursor = null;
         this._lastTap = null;
         this._lastKind = null; // 'touch' or 'mouse': what was used last
@@ -140,6 +146,7 @@ export default class SuitOskExtension extends Extension {
         this._keyboards = null;
         this._glide.destroy();
         this._glide = null;
+        Main.layoutManager.keyboardBox.track_hover = this._boxHover;
     }
 
     // ---- patching GNOME's keyboard -------------------------------------------------------------

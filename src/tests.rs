@@ -1,5 +1,5 @@
 //! Unit tests for the pure helpers ported from Python.
-use crate::core::{autodarts, desktop, power, util, wireless_screen as ws};
+use crate::core::{autodarts, desktop, performance, power, util, wireless_screen as ws};
 use crate::core::hbvcal::{autocal, models, oneclick, profiles, settings::{self, Settings}};
 
 #[test]
@@ -853,4 +853,89 @@ fn autoglow_folder_still_used_by_a_service() {
     assert!(unit_mentions("WorkingDirectory=~/autoglow-dev\n", &dev, home));
     assert!(!unit_mentions("ExecStart=%h/autoglow-dev2/autoglow\n", &dev, home));
     assert!(!unit_mentions("ExecStart=/usr/bin/chromium --user-data-dir=%h/.autoglow-browser\n", &dev, home));
+}
+
+#[test]
+fn autoglow_bridges_in_browser_prefs() {
+    use crate::core::autoglow::{bridges_in_prefs, remove_policy};
+    let tmp = std::env::temp_dir().join(format!("suit-bridge-test-{}", std::process::id()));
+    let unpacked = tmp.join("Autoglow-2/chrome_extension");
+    std::fs::create_dir_all(&unpacked).unwrap();
+    std::fs::write(unpacked.join("manifest.json"), r#"{"name": "AutoGlow Bridge for Autodarts", "version": "1.16.0"}"#).unwrap();
+    let packed = tmp.join("profile/Extensions/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/1.15.0_0");
+    std::fs::create_dir_all(&packed).unwrap();
+    std::fs::write(packed.join("manifest.json"), r#"{"name": "AutoGlow Bridge for Autodarts", "version": "1.15.0"}"#).unwrap();
+    let prefs = serde_json::json!({"extensions": {"settings": {
+        // policy install that keeps its manifest in the preferences
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"location": 7, "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1.16.0_0", "manifest": {"name": "AutoGlow Bridge for Autodarts", "version": "1.16.0"}},
+        // older install without the manifest: read below <profile>/Extensions
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {"location": 7, "path": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/1.15.0_0"},
+        // "Load unpacked": an absolute path
+        "cccccccccccccccccccccccccccccccc": {"location": 4, "path": unpacked.to_string_lossy()},
+        "dddddddddddddddddddddddddddddddd": {"location": 4, "path": "/nonexistent"},
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": {"location": 1, "manifest": {"name": "Other", "version": "1"}},
+        "not-an-id": {"manifest": {"name": "AutoGlow Bridge", "version": "9"}}
+    }}});
+    let mut found = bridges_in_prefs(&prefs, &tmp.join("profile"));
+    found.sort();
+    let _ = std::fs::remove_dir_all(&tmp);
+    let ids: Vec<&str> = found.iter().map(|(i, _)| i.as_str()).collect();
+    assert_eq!(ids, ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"]);
+    assert_eq!(found[1].1, "1.15.0");
+    assert!(bridges_in_prefs(&serde_json::json!({}), &tmp).is_empty());
+
+    let p: serde_json::Value = serde_json::from_str(&remove_policy(&["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into()])).unwrap();
+    assert_eq!(p["ExtensionSettings"]["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]["installation_mode"], "removed");
+}
+
+#[test]
+fn performance_chromium_block_strips_cleanly() {
+    let (s, e) = (performance::CHROMIUM_MARKER_START, performance::CHROMIUM_MARKER_END);
+    let conf = format!("CHROMIUM_FLAGS=\"--enable-x\"\n\n# >>> SUIT Autodarts In-Page Controls >>>\nCHROMIUM_FLAGS+=\" --load-extension=/a\"\n# <<< SUIT Autodarts In-Page Controls <<<\n\n{s}\n_suit_scale=1.2\nunset _suit_scale\n{e}\n");
+    let out = performance::strip_marked(&conf, s, e);
+    assert_eq!(out, "CHROMIUM_FLAGS=\"--enable-x\"\n\n# >>> SUIT Autodarts In-Page Controls >>>\nCHROMIUM_FLAGS+=\" --load-extension=/a\"\n# <<< SUIT Autodarts In-Page Controls <<<\n");
+    // nothing to strip: unchanged apart from the final newline
+    assert_eq!(performance::strip_marked("A=1\n", s, e), "A=1\n");
+}
+
+#[test]
+fn performance_reads_chromium_scale_flag() {
+    let b = "/usr/lib64/chromium-browser/chromium-browser";
+    let flag = |c: String| performance::chromium_scale_flag(c.as_bytes());
+    // as Chromium shows itself in /proc: one space-separated string
+    assert_eq!(flag(format!("{b} --enable-features=X --no-first-run https://play.autodarts.com/\0")), Some(false));
+    assert_eq!(flag(format!("{b} --force-device-scale-factor=1.2 --kiosk\0")), Some(true));
+    assert_eq!(flag(format!("{b}\0--force-device-scale-factor=1.2\0")), Some(true));
+    assert_eq!(flag(format!("{b} --type=renderer --force-device-scale-factor=1.2\0")), None);
+    assert_eq!(flag("/usr/bin/chromium-browser-helper\0".into()), None);
+    assert_eq!(flag(String::new()), None);
+}
+
+#[test]
+fn performance_io_devices_match_fedora_rule() {
+    // KERNEL=="mmcblk*[0-9]|msblk*[0-9]|mspblk*[0-9]|sd*[!0-9]|sr*" in 60-block-scheduler.rules
+    for d in ["mmcblk0", "mmcblk0boot0", "sda", "sdb", "sr0", "msblk1", "mspblk0"] {
+        assert!(performance::is_bfq_default_disk(d), "{d}");
+    }
+    for d in ["nvme0n1", "zram0", "loop0", "sda1", "mmcblk", "dm-0", "sd"] {
+        assert!(!performance::is_bfq_default_disk(d), "{d}");
+    }
+}
+
+#[test]
+fn performance_offered_on_tested_pcs_only() {
+    assert_eq!(performance::tested_pc("Wyse 5070 Thin Client\n"), Some("Wyse 5070"));
+    assert_eq!(performance::tested_pc("HP EliteDesk 800 G5 Desktop Mini\n"), Some("EliteDesk"));
+    assert_eq!(performance::tested_pc("HP EliteDesk 800 G3 SFF"), Some("EliteDesk"));
+    for p in ["HP EliteDesk 705 G4 DM 65W", "OptiPlex 7070", ""] {
+        assert_eq!(performance::tested_pc(p), None, "{p}");
+    }
+}
+
+#[test]
+fn video_drivers_swap_per_gpu_vendor() {
+    use crate::core::video_drivers::driver_swap_for_vendor;
+    assert_eq!(driver_swap_for_vendor("0x8086\n"), Some(("libva-intel-media-driver", "intel-media-driver")));
+    assert_eq!(driver_swap_for_vendor("0x1002"), Some(("mesa-va-drivers", "mesa-va-drivers-freeworld")));
+    assert_eq!(driver_swap_for_vendor("0x10de"), None);
 }

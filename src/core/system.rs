@@ -1,7 +1,7 @@
 //! Composite system operations of the System page (the Python SystemService facade's own logic; the rest of
 //! that facade is the individual service modules).
 use super::i18n::{tr, trf};
-use super::{debloat, desktop, keyring, power};
+use super::{debloat, desktop, keyring, power, video_drivers};
 
 /// All system optimizations, theme, optional touch tweaks, bloatware removal and Chromium, one after the
 /// other; a failing step does not stop the next ones. step(idx, total, title, detail) reports progress.
@@ -18,16 +18,14 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
     }
     defs.push(("Remove Unused Apps", "Removing default bloatware packages"));
     defs.push(("Chromium Browser", "Installing Chromium web browser"));
+    defs.push(("Video Drivers", "Installing RPM Fusion video drivers"));
     let total = defs.len();
     let mut failed: Vec<String> = Vec::new();
     for (i, (title, desc)) in defs.iter().enumerate() {
         let idx = i + 1;
         step(idx, total, title, &tr(desc));
         let (success, message): (bool, String) = match *title {
-            "Power Profile" => {
-                let ok = power::set_performance_profile("throughput-performance");
-                (ok, if ok { "Power profile set to performance." } else { "Failed to set power profile." }.into())
-            }
+            "Power Profile" => power::apply_performance_profile(),
             "Display Always On" => {
                 let ok = power::set_screen_blanking(true);
                 (ok, if ok { "Display always-on configured." } else { "Failed configuring display sleep." }.into())
@@ -53,6 +51,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
                     debloat::debloat_packages(&b, &|_c, _t, d| step(idx, total, title, &d))
                 }
             }
+            "Video Drivers" => video_drivers::install_video_drivers(),
             _ => {
                 if debloat::is_app_installed("chromium") {
                     (true, "Chromium is already installed.".into())

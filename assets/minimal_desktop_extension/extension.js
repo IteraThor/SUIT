@@ -1,20 +1,17 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import Shell from 'gi://Shell';
 import St from 'gi://St';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
-import { DashIcon } from 'resource:///org/gnome/shell/ui/dash.js';
+import { Dash } from 'resource:///org/gnome/shell/ui/dash.js';
 import Clutter from 'gi://Clutter';
 import { QuickSettingsItem, QuickToggle, SystemIndicator } from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
 const LOG_PREFIX = '[SUIT Minimal Desktop]';
 
-const DOCK_ICON_SIZE = 48;
-const DOCK_SHOW_APPS_ICON_SIZE = 28;
-const DOCK_BOTTOM_GAP = 16;
+// overviewControls.js keeps its dash to this share of the screen height
+const DASH_MAX_HEIGHT_RATIO = 0.16;
 
 // GNOME builds the quick settings indicators asynchronously after the panel exists
 const QS_RETRY_MS = 250;
@@ -144,103 +141,53 @@ class HiddenShellItems {
     }
 }
 
-/* Favorites and running apps on the desktop itself, just above the wallpaper, so any
-   window covers it and it shows whenever the desktop is free. The window group is
-   hidden in the overview, which has its own dash. */
+/* GNOME's own dash (same widget, theme and icon sizing as in the overview) on the desktop
+   itself, just above the wallpaper, so any window covers it and it shows whenever the desktop
+   is free. The window group is hidden in the overview, which has its own dash. */
 class DesktopDock {
     constructor() {
-        this._icons = new Map();
-        this._redisplayId = 0;
+        this._dash = new Dash();
 
-        this._box = new St.BoxLayout({ style_class: 'suit-dock', reactive: true });
-        this._appsBox = new St.BoxLayout({ style_class: 'suit-dock-apps' });
-        this._separator = new St.Widget({ style_class: 'suit-dock-separator', y_expand: true });
-        const showApps = new St.Button({
-            style_class: 'suit-dock-show-apps',
-            accessible_name: 'Show Apps',
-            child: new St.Icon({ icon_name: 'view-app-grid-symbolic', icon_size: DOCK_SHOW_APPS_ICON_SIZE }),
-        });
-        showApps.connect('clicked', () => Main.overview.showApps());
-        this._box.add_child(this._appsBox);
-        this._box.add_child(this._separator);
-        this._box.add_child(showApps);
-
-        Main.layoutManager._backgroundGroup.add_child(this._box);
-        this._box.connect('notify::width', () => this._reposition());
-        this._box.connect('notify::height', () => this._reposition());
-
-        AppFavorites.getAppFavorites().connectObject('changed', () => this._queueRedisplay(), this);
-        Shell.AppSystem.get_default().connectObject(
-            'app-state-changed', () => this._queueRedisplay(),
-            'installed-changed', () => this._queueRedisplay(),
-            this);
-        Main.layoutManager.connectObject('monitors-changed', () => this._reposition(), this);
-
-        this._redisplay();
-    }
-
-    _queueRedisplay() {
-        if (this._redisplayId)
-            return;
-        this._redisplayId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._redisplayId = 0;
-            this._redisplay();
-            return GLib.SOURCE_REMOVE;
-        });
-    }
-
-    _apps() {
-        const favorites = AppFavorites.getAppFavorites().getFavorites();
-        const ids = new Set(favorites.map(app => app.get_id()));
         // hidden apps (like SUIT's kiosk pages on other screens) stay out of the dock
-        const running = Shell.AppSystem.get_default().get_running()
-            .filter(app => !ids.has(app.get_id()) && (app.get_app_info()?.should_show() ?? true));
-        return [...favorites, ...running];
-    }
+        const appSystem = this._dash._appSystem;
+        this._dash._appSystem = {
+            get_running: () => appSystem.get_running()
+                .filter(app => app.get_app_info()?.should_show() ?? true),
+        };
 
-    // Reuses existing icons so their running dots and open menus survive app state changes
-    _redisplay() {
-        const apps = this._apps();
-        const keep = new Set(apps.map(app => app.get_id()));
-        for (const [id, icon] of this._icons) {
-            if (!keep.has(id)) {
-                icon.destroy();
-                this._icons.delete(id);
-            }
-        }
-        apps.forEach((app, index) => {
-            let icon = this._icons.get(app.get_id());
-            if (!icon) {
-                icon = new DashIcon(app);
-                icon.icon.setIconSize(DOCK_ICON_SIZE);
-                this._icons.set(app.get_id(), icon);
-                this._appsBox.insert_child_at_index(icon, index);
-            } else {
-                this._appsBox.set_child_at_index(icon, index);
-            }
+        // In the overview this button flips to the app grid; here it opens it
+        this._dash.showAppsButton.connect('notify::checked', button => {
+            if (!button.checked)
+                return;
+            button.checked = false;
+            Main.overview.showApps();
         });
-        this._separator.visible = apps.length > 0;
+
+        Main.layoutManager._backgroundGroup.add_child(this._dash);
+        this._dash.connect('notify::width', () => this._reposition());
+        this._dash.connect('notify::height', () => this._reposition());
+        Main.layoutManager.connectObject('monitors-changed', () => this._reposition(), this);
+        global.display.connectObject('workareas-changed', () => this._reposition(), this);
+
+        this._reposition();
     }
 
+    // Same limits the overview gives its dash: full width, at most 16% of the height
     _reposition() {
         const monitor = Main.layoutManager.primaryMonitor;
         if (!monitor)
             return;
-        const { scaleFactor } = St.ThemeContext.get_for_stage(global.stage);
-        this._box.set_position(
-            Math.floor(monitor.x + (monitor.width - this._box.width) / 2),
-            Math.floor(monitor.y + monitor.height - this._box.height - DOCK_BOTTOM_GAP * scaleFactor));
+        const workArea = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        this._dash.setMaxSize(workArea.width, Math.round(workArea.height * DASH_MAX_HEIGHT_RATIO));
+        this._dash.set_position(
+            Math.floor(workArea.x + (workArea.width - this._dash.width) / 2),
+            Math.floor(workArea.y + workArea.height - this._dash.height));
     }
 
     destroy() {
-        if (this._redisplayId)
-            GLib.source_remove(this._redisplayId);
-        this._redisplayId = 0;
-        AppFavorites.getAppFavorites().disconnectObject(this);
-        Shell.AppSystem.get_default().disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
-        this._box.destroy();
-        this._icons.clear();
+        global.display.disconnectObject(this);
+        this._dash.destroy();
     }
 }
 

@@ -332,8 +332,12 @@ export class SuitKeyboard {
         this._requested = true;
         this._clearTimeout('close');
         if (this._shown) {
+            // GTK asks again after every typed letter: only another screen needs a new layout
+            // (a full one repaints the whole keyboard)
+            const index = Main.layoutManager.keyboardIndex;
             this._pickMonitor();
-            this._relayout();
+            if (Main.layoutManager.keyboardIndex !== index)
+                this._relayout();
             this._updateSlide();
             return;
         }

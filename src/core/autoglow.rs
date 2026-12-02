@@ -18,6 +18,9 @@ const POLICY_FILES: [&str; 5] = [
     "/etc/brave/policies/managed/autoglow.json",
     "/etc/opt/edge/policies/managed/autoglow.json",
 ];
+/// SUIT's own policy file next to each autoglow.json: makes the browser uninstall every AutoGlow Bridge but this
+/// install's. A file of its own, so AutoGlow's install.sh (which rewrites autoglow.json) leaves it alone.
+const REMOVE_POLICY_NAME: &str = "suit-autoglow-bridge.json";
 /// Files 2.1 tracked in git that are user data since 2.2; local edits to them block `git pull`
 const LEGACY_TRACKED_FILES: [&str; 2] = ["game_flows.json", "presets/Default.json"];
 const SETUP_TIMEOUT: u64 = 900;
@@ -480,23 +483,54 @@ fn served_extension() -> Option<(String, String)> {
     let xml = String::from_utf8(super::http::get(&format!("{}/extension/update.xml", WEB_URL), 3.0)?).ok()?;
     let id = xml.split("appid='").nth(1)?.split('\'').next()?;
     let version = xml.split("<updatecheck").nth(1)?.split("version='").nth(1)?.split('\'').next()?;
-    (id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))).then(|| (id.to_string(), version.to_string()))
+    is_extension_id(id).then(|| (id.to_string(), version.to_string()))
+}
+
+fn read_json(p: &Path) -> Option<serde_json::Value> {
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+fn is_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
+
+/// (extension ID, version) of every AutoGlow Bridge a browser profile's (Secure) Preferences list. Unlike the
+/// profile's Extensions folder this includes copies added with "Load unpacked" (AutoGlow's README suggests it),
+/// whose ID differs from the one the policy installs. The manifest comes from the preferences or, when they do
+/// not keep it, from the extension's folder (absolute for unpacked ones, else below <profile>/Extensions).
+pub fn bridges_in_prefs(prefs: &serde_json::Value, profile: &Path) -> Vec<(String, String)> {
+    let Some(settings) = prefs["extensions"]["settings"].as_object() else { return vec![] };
+    settings
+        .iter()
+        .filter(|(id, _)| is_extension_id(id))
+        .filter_map(|(id, s)| {
+            let m = if s["manifest"].is_object() {
+                s["manifest"].clone()
+            } else {
+                let p = Path::new(s["path"].as_str()?);
+                let dir = if p.is_absolute() { p.to_path_buf() } else { profile.join("Extensions").join(p) };
+                read_json(&dir.join("manifest.json"))?
+            };
+            m["name"].as_str()?.starts_with("AutoGlow Bridge").then(|| (id.clone(), m["version"].as_str().unwrap_or("").to_string()))
+        })
+        .collect()
 }
 
 /// (extension ID, version) of every AutoGlow Bridge in a profile of Chromium, Chrome, Brave or Edge
 fn installed_bridges() -> Vec<(String, String)> {
     let mut out = vec![];
     for b in ["chromium", "google-chrome", "BraveSoftware/Brave-Browser", "microsoft-edge"] {
-        let pat = format!("{}/.config/{}/*/Extensions/*/*/manifest.json", home().display(), b);
-        for p in glob::glob(&pat).into_iter().flatten().flatten() {
-            let Ok(m) = std::fs::read_to_string(&p).map(|t| serde_json::from_str::<serde_json::Value>(&t).unwrap_or_default()) else { continue };
-            if !m["name"].as_str().unwrap_or("").starts_with("AutoGlow Bridge") {
-                continue;
+        for f in ["Preferences", "Secure Preferences"] {
+            let pat = format!("{}/.config/{}/*/{}", home().display(), b, f);
+            for p in glob::glob(&pat).into_iter().flatten().flatten() {
+                if let (Some(prefs), Some(profile)) = (read_json(&p), p.parent()) {
+                    out.extend(bridges_in_prefs(&prefs, profile));
+                }
             }
-            let id = p.parent().and_then(|v| v.parent()).and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            out.push((id, m["version"].as_str().unwrap_or("").to_string()));
         }
     }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -520,12 +554,14 @@ pub fn live_extension() -> (bool, Option<ExtensionState>) {
 /// None while AutoGlow is not running (it serves the extension, so its ID and latest version are unknown)
 pub fn extension_state() -> Option<ExtensionState> {
     let (id, latest) = served_extension()?;
-    let found = installed_bridges();
+    // A copy SUIT's policy removes no longer runs; one loaded with --load-extension still shows in the preferences
+    let removed = removed_ids();
+    let found: Vec<(String, String)> = installed_bridges().into_iter().filter(|(i, _)| *i == id || !removed.contains(i)).collect();
     if found.is_empty() {
         return Some(ExtensionState::Missing);
     }
     let mine = found.iter().filter(|(i, _)| *i == id).map(|(_, v)| v.clone()).max_by_key(|v| version_key(v));
-    let old_copy = found.iter().any(|(i, _)| *i != id) || policy_ids().iter().any(|i| *i != id);
+    let old_copy = found.iter().any(|(i, _)| *i != id) || policy_ids().iter().any(|i| *i != id) || removed.contains(&id);
     match mine {
         Some(v) if !old_copy && version_key(&v) >= version_key(&latest) => Some(ExtensionState::Current(v)),
         mine => {
@@ -533,6 +569,79 @@ pub fn extension_state() -> Option<ExtensionState> {
             Some(ExtensionState::Outdated { installed, latest, old_copy })
         }
     }
+}
+
+fn remove_policy_files() -> Vec<String> {
+    POLICY_FILES.iter().map(|f| f.replace("autoglow.json", REMOVE_POLICY_NAME)).collect()
+}
+
+/// Extension IDs SUIT's policy has the browsers uninstall
+fn removed_ids() -> Vec<String> {
+    let mut ids: Vec<String> = remove_policy_files()
+        .iter()
+        .filter_map(|f| read_json(Path::new(f)))
+        .flat_map(|v| v["ExtensionSettings"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// The ExtensionSettings policy uninstalling `old` (and keeping it from being added again)
+pub fn remove_policy(old: &[String]) -> String {
+    let settings: serde_json::Map<String, serde_json::Value> =
+        old.iter().map(|i| (i.clone(), serde_json::json!({ "installation_mode": "removed" }))).collect();
+    serde_json::json!({ "ExtensionSettings": settings }).to_string()
+}
+
+/// Makes this install's AutoGlow Bridge the only one in the browsers: the force-install policy names only its ID,
+/// and every other AutoGlow Bridge (an older install's, or one added with "Load unpacked") is uninstalled by the
+/// browser through SUIT's ExtensionSettings policy. `known` are IDs seen before, e.g. in the policy an update
+/// replaced. Writes nothing when all is in order already. False when AutoGlow is not running or root is missing.
+pub fn remove_other_bridges(known: &[String]) -> bool {
+    let Some((id, _)) = served_extension() else { return false };
+    let forced = policy_ids();
+    if forced.iter().any(|i| *i != id) && !write_policy(&[&id]) {
+        return false;
+    }
+    let mut old: Vec<String> = installed_bridges()
+        .into_iter()
+        .map(|(i, _)| i)
+        .chain(forced)
+        .chain(removed_ids())
+        .chain(known.iter().cloned())
+        .filter(|i| *i != id && is_extension_id(i))
+        .collect();
+    old.sort();
+    old.dedup();
+    // Next to every autoglow.json, so exactly the browsers AutoGlow set up get it
+    let dirs: Vec<String> = POLICY_FILES.iter().filter(|f| Path::new(f).is_file()).map(|f| f.trim_end_matches("/autoglow.json").to_string()).collect();
+    if old == removed_ids() && (old.is_empty() || dirs.iter().all(|d| Path::new(d).join(REMOVE_POLICY_NAME).is_file())) {
+        return true;
+    }
+    let script = if old.is_empty() {
+        format!("rm -f {}", remove_policy_files().join(" "))
+    } else {
+        format!(
+            "for d in {}; do printf '%s\\n' {} > \"$d/{}\" && chmod 644 \"$d/{}\" || exit 1; done",
+            dirs.iter().map(|d| shquote(d)).collect::<Vec<_>>().join(" "),
+            shquote(&remove_policy(&old)),
+            REMOVE_POLICY_NAME,
+            REMOVE_POLICY_NAME
+        )
+    };
+    let r = run(&["sudo", "-n", "bash", "-c", &script], Some(30));
+    if r.code != 0 {
+        log::warn!("Writing the policy removing older AutoGlow Bridges failed: {}", r.stderr.trim());
+        return false;
+    }
+    log::info!("AutoGlow Bridge {} stays, the browsers remove {:?}", id, old);
+    true
+}
+
+/// The Bridge IDs the policies name before an install or update rewrites them
+fn known_bridge_ids() -> Vec<String> {
+    policy_ids().into_iter().chain(removed_ids()).collect()
 }
 
 /// Writes the browser policy for the same browsers as AutoGlow's install.sh, plus every browser that already has one.
@@ -567,7 +676,7 @@ pub fn install_extension() -> (bool, String) {
     let Some((id, _)) = served_extension() else {
         return (false, tr("Start AutoGlow first: the browser gets the extension from it."));
     };
-    if !write_policy(&[&id]) {
+    if !write_policy(&[&id]) || !remove_other_bridges(&[]) {
         return (false, tr("Could not set up the AutoGlow Bridge extension (administrator rights needed)."));
     }
     (true, tr("AutoGlow Bridge is set up. An open browser adds it within a few seconds, otherwise the next time it starts."))
@@ -580,6 +689,10 @@ pub fn reinstall_extension() -> (bool, String) {
         return (false, tr("Start AutoGlow first: the browser gets the extension from it."));
     };
     let admin_err = || (false, tr("Could not set up the AutoGlow Bridge extension (administrator rights needed)."));
+    // Copies from older installs or "Load unpacked" go through SUIT's removal policy, this one through the force-install list
+    if !remove_other_bridges(&[]) {
+        return admin_err();
+    }
     let open = browser_running();
     if open && !installed_bridges().is_empty() {
         if !write_policy(&[]) {
@@ -662,9 +775,15 @@ fn copy_user_data(src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<Ve
     Ok(done)
 }
 
-/// Stop and remove the service, the browser extension policies and the SELinux labels of old copies.
+/// Stop and remove the service, the browser extension policies (SUIT's removal one too) and the SELinux labels of old copies.
 fn remove_system_parts(old: &[PathBuf]) -> bool {
-    let script = format!("systemctl disable --now {} 2>/dev/null || true; rm -f {}; {}", SERVICE_NAME, UNIT_PATH, forget_folders_script(old));
+    let script = format!(
+        "systemctl disable --now {} 2>/dev/null || true; rm -f {} {}; {}",
+        SERVICE_NAME,
+        UNIT_PATH,
+        remove_policy_files().join(" "),
+        forget_folders_script(old)
+    );
     let r = run(&["sudo", "-n", "bash", "-c", &script], Some(60));
     if r.code != 0 {
         log::warn!("Removing the old AutoGlow service failed: {}", r.stderr.trim());
@@ -989,6 +1108,7 @@ fn finish(setup: (bool, String), report: &[String]) -> (bool, String) {
 
 /// Install (or repair) AutoGlow 2 in ~/Autoglow-2; every other copy is taken out, its data carried over.
 pub fn install() -> (bool, String) {
+    let known = known_bridge_ids();
     let inst = get_install_dir();
     let dd = default_dir();
     if inst.is_none() && dd.exists() && std::fs::read_dir(&dd).map(|mut r| r.next().is_some()).unwrap_or(false) {
@@ -1018,7 +1138,16 @@ pub fn install() -> (bool, String) {
             return (false, with_report(&trf("AutoGlow setup failed: {error}", &[("error", &e)]), &report));
         }
     }
-    finish(run_setup(&dd), &report)
+    with_one_bridge(finish(run_setup(&dd), &report), &known)
+}
+
+/// After a successful install or update: the browsers keep only the new install's AutoGlow Bridge.
+/// `known` are the Bridge IDs the policies named before; a failure here is logged, the install stands.
+fn with_one_bridge(result: (bool, String), known: &[String]) -> (bool, String) {
+    if result.0 && !remove_other_bridges(known) {
+        log::warn!("Could not make the browsers drop older AutoGlow Bridge copies");
+    }
+    result
 }
 
 /// Puts the latest release's ready-built program into the git folder, so the update does not compile.
@@ -1087,6 +1216,7 @@ pub fn update() -> (bool, String) {
     let Some(dir) = get_install_dir() else {
         return (false, "AutoGlow was not installed with git, so it cannot update here.".into());
     };
+    let known = known_bridge_ids();
     // Coming from 2.1: keep the user's flows, then drop the local edits that block the pull
     let mut flows = None;
     for rel in LEGACY_TRACKED_FILES {
@@ -1113,7 +1243,7 @@ pub fn update() -> (bool, String) {
         Ok(r) => r,
         Err(e) => return (false, e),
     };
-    let (ok, msg) = finish(if prebuilt { run_installer_from_source(&dir) } else { run_setup(&dir) }, &report);
+    let (ok, msg) = with_one_bridge(finish(if prebuilt { run_installer_from_source(&dir) } else { run_setup(&dir) }, &report), &known);
     if !ok {
         return (ok, msg);
     }
