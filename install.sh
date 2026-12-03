@@ -58,6 +58,19 @@ if [ "$BUILD" = 1 ]; then
 fi
 chmod +x "${SCRIPT_DIR}/suit-launch.sh"
 
+# A fixed hostname. Without one the name follows the network (fedora at boot, fedora.fritz.box once the router
+# answers), and Chromium then takes the kiosk's profile lock for one of another computer and refuses to start,
+# without a word (Fedora has no dialog tool for its warning).
+if [ -z "$(hostnamectl hostname --static 2>/dev/null)" ]; then
+    NAME="$(hostname -s 2>/dev/null)"
+    [ -n "$NAME" ] && [ "$NAME" != "localhost" ] || NAME="fedora"
+    if $SUDO hostnamectl set-hostname "$NAME"; then
+        echo "  - Fixed the hostname to $NAME"
+    else
+        echo "  ! Warning: could not fix the hostname; Chromium may refuse to start after a network change."
+    fi
+fi
+
 # 3. Application and desktop launchers
 echo "[3/4] Generating desktop and menu launchers..."
 "${SCRIPT_DIR}/target/release/suit" create-launcher
