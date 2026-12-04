@@ -899,6 +899,48 @@ fn performance_chromium_block_strips_cleanly() {
 }
 
 #[test]
+fn chromium_lock_block_drops_only_stale_locks() {
+    use crate::core::kiosk::LOCK_BLOCK_BODY;
+    use std::os::unix::fs::symlink;
+    let home = std::env::temp_dir().join(format!("suit-lock-test-{}", std::process::id()));
+    let prof = home.join(".config/chromium");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&prof).unwrap();
+    // stands in for a running Chromium: /proc/PID/exe of it ends in chromium-browser/chromium-browser
+    let fake = home.join("chromium-browser/chromium-browser");
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::copy("/usr/bin/sleep", &fake).unwrap();
+    let mut browser = std::process::Command::new(&fake).arg("30").spawn().unwrap();
+    // the lock as Chromium leaves it, then the block as the wrapper sources it; true when the lock is still there
+    let run = |owner: String| {
+        for f in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
+            let _ = std::fs::remove_file(prof.join(f));
+        }
+        symlink(owner, prof.join("SingletonLock")).unwrap();
+        symlink("1234", prof.join("SingletonCookie")).unwrap();
+        symlink("/tmp/.org.chromium.Chromium.x/SingletonSocket", prof.join("SingletonSocket")).unwrap();
+        let ok = std::process::Command::new("bash").args(["-c", LOCK_BLOCK_BODY]).env("HOME", &home).env_remove("XDG_CONFIG_HOME").status().unwrap().success();
+        assert!(ok);
+        let kept = prof.join("SingletonLock").symlink_metadata().is_ok();
+        assert_eq!(kept, prof.join("SingletonSocket").symlink_metadata().is_ok());
+        kept
+    };
+    // a power cut under the other network name: the browser is gone
+    assert!(!run("fedora.fritz.box-999999999".into()));
+    // after a reboot the PID belongs to some other program
+    assert!(!run(format!("my-pc-{}", std::process::id())));
+    // the browser runs (under either name): it keeps its lock
+    assert!(run(format!("fedora.fritz.box-{}", browser.id())));
+    assert!(run(format!("fedora-{}", browser.id())));
+    let _ = browser.kill();
+    let _ = browser.wait();
+    // no lock at all: nothing to do, and the block must not fail
+    let _ = std::fs::remove_file(prof.join("SingletonLock"));
+    assert!(std::process::Command::new("bash").args(["-c", LOCK_BLOCK_BODY]).env("HOME", &home).status().unwrap().success());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn performance_reads_chromium_scale_flag() {
     let b = "/usr/lib64/chromium-browser/chromium-browser";
     let flag = |c: String| performance::chromium_scale_flag(c.as_bytes());

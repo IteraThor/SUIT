@@ -13,6 +13,22 @@ pub const CHROMIUM_CONF_PATH: &str = "/etc/chromium/chromium.conf";
 pub const SYSTEM_NATIVE_MESSAGING_DIR: &str = "/etc/chromium/native-messaging-hosts";
 pub const SUIT_MARKER_START: &str = "# >>> SUIT Autodarts In-Page Controls >>>";
 pub const SUIT_MARKER_END: &str = "# <<< SUIT Autodarts In-Page Controls <<<";
+pub const LOCK_MARKER_START: &str = "# >>> SUIT Chromium profile lock >>>";
+pub const LOCK_MARKER_END: &str = "# <<< SUIT Chromium profile lock <<<";
+/// Fedora's /usr/bin/chromium-browser sources chromium.conf at every start, before Chromium checks its profile lock.
+pub const LOCK_BLOCK_BODY: &str = r#"# A crash or power cut leaves Chromium's profile lock behind, stamped with the PC's name at that time. The name
+# follows the network (fedora at boot, fedora.fritz.box once the router answers), and under the other name Chromium
+# takes the lock for another computer's and does not open. A lock whose browser is gone is stale: remove it.
+_suit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/chromium"
+_suit_lock=$(readlink "$_suit_dir/SingletonLock" 2>/dev/null)
+if [ -n "$_suit_lock" ]; then
+    case $(readlink "/proc/${_suit_lock##*-}/exe" 2>/dev/null) in
+        */chromium-browser/chromium-browser*) ;;
+        *) rm -f "$_suit_dir"/Singleton* ;;
+    esac
+fi
+unset _suit_dir _suit_lock
+"#;
 /// The native host launcher inside the extension folder (manifests need a plain executable, no arguments).
 pub const HOST_LAUNCHER: &str = "suit_kiosk_host";
 
@@ -207,6 +223,22 @@ pub fn uninstall_permanent_extension() -> (bool, String) {
     }
     run(&["sudo", "-n", "rm", "-f", &format!("{}/{}.json", SYSTEM_NATIVE_MESSAGING_DIR, NATIVE_HOST_NAME)], Some(10));
     (true, "In-Page Controls extension removed from Chromium.".into())
+}
+
+/// Has Chromium drop a stale profile lock before it starts (the block in chromium.conf, kept up to date).
+/// Nothing without the Chromium package: creating the file would hide the package's own defaults later.
+pub fn ensure_lock_cleanup() {
+    let Ok(content) = std::fs::read_to_string(CHROMIUM_CONF_PATH) else { return };
+    let block = format!("{}\n{}{}\n", LOCK_MARKER_START, LOCK_BLOCK_BODY, LOCK_MARKER_END);
+    if content.contains(&block) {
+        return;
+    }
+    let rest = super::performance::strip_marked(&content, LOCK_MARKER_START, LOCK_MARKER_END);
+    if sudo_write(CHROMIUM_CONF_PATH, &format!("{}\n{}", rest, block)) {
+        log::info!("Chromium now drops a stale profile lock before it starts ({})", CHROMIUM_CONF_PATH);
+    } else {
+        log::warn!("Could not add the stale profile lock cleanup to {}", CHROMIUM_CONF_PATH);
+    }
 }
 
 /// Install the native messaging host manifest for Chromium, Google Chrome, and Brave.

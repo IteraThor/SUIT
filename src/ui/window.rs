@@ -263,6 +263,7 @@ impl Win {
                 crate::core::display::migrate_legacy(false);
                 update::ensure_shell_extensions_installed();
                 crate::core::kiosk::sync_extension_files();
+                crate::core::kiosk::ensure_lock_cleanup();
                 upgrade::startup_check()
             },
             move |r| w.on_upgrade_check(Rc::new(r)),

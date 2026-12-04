@@ -220,5 +220,6 @@ pub fn install_chromium() -> (bool, String) {
         return (false, trf("Failed installing Chromium: {error}", &[("error", &r.stderr.trim())]));
     }
     add_favorite_app("chromium-browser.desktop");
+    super::kiosk::ensure_lock_cleanup();
     (true, "Chromium installed and pinned to Dash.".into())
 }
