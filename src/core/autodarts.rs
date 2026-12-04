@@ -424,8 +424,22 @@ pub fn is_autodarts_installed() -> bool {
         || has_cmd("autodarts")
 }
 
-/// Install official Autodarts v2 release and configure user systemd service.
-pub fn install_autodarts() -> (bool, String) {
+/// Version the installed CLI reports (`autodarts --version`), e.g. "2.1.1" or "2.2.0-beta.3".
+pub fn installed_autodarts_version() -> Option<String> {
+    let bin = get_autodarts_cli_binary()?;
+    let r = run(&[&bin, "--version"], Some(5));
+    let v = r.stdout.trim().trim_start_matches('v');
+    (r.code == 0 && v.starts_with(|c: char| c.is_ascii_digit()) && !v.contains(char::is_whitespace)).then(|| v.to_string())
+}
+
+/// A prerelease version (2.2.0-beta.3) is on the beta track, as in the official installer.
+pub fn is_beta_version(v: &str) -> bool {
+    v.contains('-')
+}
+
+/// Install the official Autodarts v2 release (stable or beta track) and configure the user systemd service.
+/// Re-running it is also how the track is switched.
+pub fn install_autodarts(beta: bool) -> (bool, String) {
     let user = username();
     let h = home();
     // 1. Preserve existing credentials and camera settings
@@ -440,8 +454,9 @@ pub fn install_autodarts() -> (bool, String) {
          sudo -n systemctl daemon-reload 2>/dev/null || true",
         Some(10),
     );
-    // 3. Stop any stray autodarts processes
-    run_shell("pkill -9 -x autodarts 2>/dev/null || true", Some(5));
+    // 3. Stop any stray autodarts processes, the console ('ad') too: an old console can hold the API port, and
+    // the new daemon does not retry a port it could not get (seen with v2.1 -> 3.0 beta)
+    run_shell("pkill -9 -x 'autodarts|ad' 2>/dev/null || true", Some(5));
     for _ in 0..6 {
         if !is_port_open("127.0.0.1", DEFAULT_V2_PORT, 0.05) && !is_port_open("127.0.0.1", DEFAULT_V1_PORT, 0.05) {
             break;
@@ -449,7 +464,8 @@ pub fn install_autodarts() -> (bool, String) {
         std::thread::sleep(Duration::from_millis(500));
     }
     // 4. Run official installer (https: the script runs with sudo rights; pipefail: a failed download fails)
-    let r = run_shell("set -o pipefail; curl -fsSL https://autodarts.sh | bash -s -- --headless", Some(600));
+    let track = if beta { "--beta" } else { "--stable" };
+    let r = run_shell(&format!("set -o pipefail; curl -fsSL https://autodarts.sh | bash -s -- --headless {}", track), Some(600));
     run(&["sudo", "-n", "usermod", "-aG", "video", &user], Some(10));
     if r.code != 0 {
         log::warn!("Installer script returned {}: {}", r.code, r.stderr);
@@ -502,7 +518,8 @@ pub fn install_autodarts() -> (bool, String) {
         run_shell("systemctl --user restart autodarts.service 2>/dev/null || true", Some(10));
     }
     log::info!("Autodarts installation/upgrade completed successfully");
-    (true, "Autodarts v2 installation completed and service started.".into())
+    let msg = if beta { tr("Autodarts Beta installed and started.") } else { tr("Autodarts installed and started.") };
+    (true, msg)
 }
 
 /// Stop, disable service, remove systemd unit and local config/binaries.

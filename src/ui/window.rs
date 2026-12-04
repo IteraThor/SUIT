@@ -129,7 +129,7 @@ impl Win {
         if std::env::var_os("SUIT_SMOKE_PAGES").is_some() {
             w.smoke_pages();
         }
-        // SUIT_OPEN_PAGE=keyboard|system|kiosk|camera_optimizer|camera_controls: open that page at start (the SUIT
+        // SUIT_OPEN_PAGE=keyboard|system|kiosk|camera_optimizer|camera_controls|autodarts: open that page at start (the SUIT
         // keyboard's gear key starts SUIT this way; also handy for testing without clicks)
         if let Ok(name) = std::env::var("SUIT_OPEN_PAGE") {
             w.open_named_page(&name);
@@ -598,6 +598,7 @@ impl Win {
             "kiosk" => self.open_kiosk_page(),
             "camera_optimizer" => self.open_camera_optimizer_page(),
             "camera_controls" => self.open_camera_controls_page(),
+            "autodarts" => self.open_autodarts_page(),
             _ => log::warn!("No page named {}", name),
         }
     }

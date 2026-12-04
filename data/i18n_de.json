@@ -1567,5 +1567,19 @@
  "Installing RPM Fusion video drivers": "Installiere die Videotreiber von RPM Fusion",
  "No video driver needed for this graphics chip.": "Für diesen Grafikchip ist kein Videotreiber nötig.",
  "Failed installing video drivers: {error}": "Videotreiber konnten nicht installiert werden: {error}",
- "Video drivers installed. Restart Chromium to use them.": "Videotreiber installiert. Starte Chromium neu, um sie zu nutzen."
+ "Video drivers installed. Restart Chromium to use them.": "Videotreiber installiert. Starte Chromium neu, um sie zu nutzen.",
+ "Autodarts Beta installed and started.": "Autodarts Beta installiert und gestartet.",
+ "Autodarts installed and started.": "Autodarts installiert und gestartet.",
+ "Installed version: {version}": "Installierte Version: {version}",
+ "Installed, version unknown": "Installiert, Version unbekannt",
+ "Release Track": "Release-Kanal",
+ "Beta: the next release, early. Expect rough edges.": "Beta: die nächste Version, vorab. Mit Ecken und Kanten.",
+ "Stable: the current release": "Stabil: die aktuelle Version",
+ "Stable, or the next release early as Beta": "Stabil, oder die nächste Version vorab als Beta",
+ "Switch to Stable": "Zu Stabil wechseln",
+ "Switch to Beta": "Zu Beta wechseln",
+ "Install Beta": "Beta installieren",
+ "Install Autodarts Beta?": "Autodarts Beta installieren?",
+ "The beta is the next Autodarts release, early. Expect rough edges. You can switch back to Stable here at any time.": "Die Beta ist die nächste Autodarts-Version, vorab. Rechne mit Ecken und Kanten. Du kannst hier jederzeit zu Stabil zurückwechseln.",
+ "Installing Autodarts Beta...": "Installiere Autodarts Beta …"
 }

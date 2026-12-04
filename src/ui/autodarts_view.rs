@@ -1,8 +1,10 @@
 //! Autodarts page: the official Autodarts v2 console ('ad') embedded in a VTE terminal that scales its font to
 //! fit, plus restart / reinstall / uninstall tools.
-use super::helpers::{icon_button, run_async};
+use super::helpers::{alert, ask, icon_button, run_async, set_button_label};
 use super::{Page, Win};
-use crate::core::autodarts::{get_autodarts_cli_binary, install_autodarts, is_autodarts_installed, uninstall_autodarts};
+use crate::core::autodarts::{
+    get_autodarts_cli_binary, install_autodarts, installed_autodarts_version, is_autodarts_installed, is_beta_version, uninstall_autodarts,
+};
 use crate::core::i18n::{tr, trf};
 use crate::core::util::home;
 use adw::prelude::*;
@@ -26,6 +28,12 @@ pub struct AutodartsView {
     lbl_msg: gtk::Label,
     btn_start: gtk::Button,
     btn_restart: gtk::Button,
+    row_software: adw::ActionRow,
+    row_track: adw::ActionRow,
+    btn_reinstall: gtk::Button,
+    btn_track: gtk::Button,
+    /// The installed version is a beta: Reinstall stays on that track, the track button switches back
+    beta: Cell<bool>,
     spinner: adw::Spinner,
     busy: Cell<bool>,
     child: Cell<Option<glib::Pid>>,
@@ -46,13 +54,28 @@ impl Page for AutodartsView {
 
     fn refresh(self: Rc<Self>) {
         let m = self.clone();
-        run_async(is_autodarts_installed, move |inst| {
+        run_async(|| (is_autodarts_installed(), installed_autodarts_version()), move |(inst, ver)| {
             if !inst {
                 m.banner.set_visible(true);
                 m.lbl_msg.set_text(&tr("Autodarts is not installed."));
                 m.btn_start.set_visible(false);
             }
             m.btn_restart.set_sensitive(inst);
+            let beta = ver.as_deref().is_some_and(is_beta_version);
+            m.beta.set(beta);
+            m.row_software.set_subtitle(&match (&ver, inst) {
+                (Some(v), _) => trf("Installed version: {version}", &[("version", v)]),
+                (None, true) => tr("Installed, version unknown"),
+                (None, false) => tr("Not installed"),
+            });
+            set_button_label(&m.btn_reinstall, &tr(if inst { "Reinstall" } else { "Install" }));
+            if beta {
+                m.row_track.set_subtitle(&tr("Beta: the next release, early. Expect rough edges."));
+                set_button_label(&m.btn_track, &tr("Switch to Stable"));
+            } else {
+                m.row_track.set_subtitle(&tr(if inst { "Stable: the current release" } else { "Stable, or the next release early as Beta" }));
+                set_button_label(&m.btn_track, &tr(if inst { "Switch to Beta" } else { "Install Beta" }));
+            }
         });
     }
 
@@ -113,6 +136,7 @@ impl AutodartsView {
         rc.add_suffix(&btn_restart);
         exp.add_row(&rc);
         let ri = super::helpers::action_row(&tr("Software Management"), "");
+        let row_software = ri.clone();
         let bi = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         bi.set_valign(gtk::Align::Center);
         let spinner = adw::Spinner::new();
@@ -124,6 +148,11 @@ impl AutodartsView {
         bi.append(&btn_uninstall);
         ri.add_suffix(&bi);
         exp.add_row(&ri);
+        let row_track = super::helpers::action_row(&tr("Release Track"), "");
+        let btn_track = icon_button("media-playlist-shuffle-symbolic", "Switch to Beta", "secondary-btn", 36, true);
+        btn_track.set_valign(gtk::Align::Center);
+        row_track.add_suffix(&btn_track);
+        exp.add_row(&row_track);
         let lb = gtk::ListBox::new();
         lb.add_css_class("boxed-list");
         lb.append(&exp);
@@ -142,6 +171,11 @@ impl AutodartsView {
             lbl_msg,
             btn_start,
             btn_restart,
+            row_software,
+            row_track,
+            btn_reinstall: btn_reinstall.clone(),
+            btn_track: btn_track.clone(),
+            beta: Cell::new(false),
             spinner,
             busy: Cell::new(false),
             child: Cell::new(None),
@@ -160,9 +194,11 @@ impl AutodartsView {
         let m = me.clone();
         me.btn_restart.connect_clicked(move |_| m.spawn_console(true));
         let m = me.clone();
-        btn_reinstall.connect_clicked(move |_| m.install(true));
+        btn_reinstall.connect_clicked(move |_| m.install(Some(m.beta.get())));
         let m = me.clone();
-        btn_uninstall.connect_clicked(move |_| m.install(false));
+        btn_track.connect_clicked(move |_| m.switch_track());
+        let m = me.clone();
+        btn_uninstall.connect_clicked(move |_| m.install(None));
         let m = me.clone();
         me.nav.connect_map(move |_| {
             m.page_active.set(true);
@@ -348,23 +384,49 @@ impl AutodartsView {
         );
     }
 
-    fn install(self: &Rc<Self>, install: bool) {
+    /// Beta to stable goes straight ahead; stable to beta asks first, as the download page warns.
+    fn switch_track(self: &Rc<Self>) {
+        if self.beta.get() {
+            self.install(Some(false));
+            return;
+        }
+        let d = alert(
+            &tr("Install Autodarts Beta?"),
+            &tr("The beta is the next Autodarts release, early. Expect rough edges. You can switch back to Stable here at any time."),
+            &[("cancel", &tr("Cancel")), ("beta", &tr("Install Beta"))],
+            Some("beta"),
+            None,
+        );
+        let m = self.clone();
+        ask(&self.nav, d, move |r| {
+            if r == "beta" {
+                m.install(Some(true));
+            }
+        });
+    }
+
+    /// `Some(beta)` installs that track, `None` uninstalls.
+    fn install(self: &Rc<Self>, track: Option<bool>) {
         if self.busy.replace(true) {
             return;
         }
+        let install = track.is_some();
         self.spinner.set_visible(true);
-        self.win.show_toast(if install { "Installing Autodarts..." } else { "Uninstalling Autodarts..." });
+        self.win.show_toast(&tr(match track {
+            Some(true) => "Installing Autodarts Beta...",
+            Some(false) => "Installing Autodarts...",
+            None => "Uninstalling Autodarts...",
+        }));
+        // The console goes first: it can hold the API port the new daemon needs
+        if let Some(p) = self.child.take() {
+            unsafe { libc::kill(p.0, libc::SIGKILL) };
+            self.console_active.set(false);
+        }
         let m = self.clone();
-        run_async(move || if install { install_autodarts() } else { uninstall_autodarts() }, move |(ok, msg)| {
+        run_async(move || match track { Some(beta) => install_autodarts(beta), None => uninstall_autodarts() }, move |(ok, msg)| {
             m.busy.set(false);
             m.spinner.set_visible(false);
             m.win.show_toast(&msg);
-            if !install {
-                if let Some(p) = m.child.take() {
-                    unsafe { libc::kill(p.0, libc::SIGKILL) };
-                    m.console_active.set(false);
-                }
-            }
             m.clone().refresh();
             if install && ok {
                 let m2 = m.clone();
