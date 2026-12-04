@@ -17,6 +17,7 @@ pub mod camera_focus;
 pub mod debloat;
 pub mod video_drivers;
 pub mod performance;
+pub mod touch_recovery;
 pub mod desktop;
 pub mod display;
 pub mod kiosk;

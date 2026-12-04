@@ -1,7 +1,7 @@
 //! Composite system operations of the System page (the Python SystemService facade's own logic; the rest of
 //! that facade is the individual service modules).
 use super::i18n::{tr, trf};
-use super::{debloat, desktop, keyring, power, video_drivers};
+use super::{debloat, desktop, keyring, power, touch_recovery, video_drivers};
 
 /// All system optimizations, theme, optional touch tweaks, bloatware removal and Chromium, one after the
 /// other; a failing step does not stop the next ones. step(idx, total, title, detail) reports progress.
@@ -42,7 +42,14 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
                 }
             }
             "Appearance & Theme" => desktop::apply_desktop_visuals(),
-            "Touchscreen Tweaks" => desktop::apply_touch_defaults(),
+            "Touchscreen Tweaks" => {
+                // some USB-C touch monitors lose touch after a power cut; not counted as a failure, the
+                // Touchscreen tab shows it as off
+                if touch_recovery::get_status() == Some(false) {
+                    touch_recovery::set_enabled(true);
+                }
+                desktop::apply_touch_defaults()
+            }
             "Remove Unused Apps" => {
                 let b = debloat::get_installed_bloatware(None);
                 if b.is_empty() {

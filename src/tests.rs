@@ -965,6 +965,29 @@ fn performance_io_devices_match_fedora_rule() {
 }
 
 #[test]
+fn usbc_charging_settings_found_by_name() {
+    use crate::core::touch_recovery::is_usbc_charging_setting;
+    assert!(is_usbc_charging_setting("Rear USB Type-C Downstream Charging"));
+    assert!(is_usbc_charging_setting("Front USB Type-C Downstream Charging"));
+    for n in ["USB Legacy Port Charging", "USB Type-C Controller Firmware Update", "S5 Maximum Power Savings"] {
+        assert!(!is_usbc_charging_setting(n), "{n}");
+    }
+}
+
+#[test]
+fn touch_recovery_script_is_valid_shell() {
+    use crate::core::touch_recovery::{is_connector, is_usb_id, script};
+    assert!(is_usb_id("27c0:0859") && !is_usb_id("27c0:085") && !is_usb_id("27c0;0859") && !is_usb_id("$(x):0859"));
+    assert!(is_connector("DP-3") && is_connector("HDMI-A-1") && !is_connector("") && !is_connector("DP 3") && !is_connector("a;b"));
+    for (id, conn) in [("27c0:0859", "DP-3"), ("27c0:0859", "")] {
+        let s = script(id, conn);
+        assert!(s.contains(&format!("TOUCH={id}\n")) && s.contains(&format!("CONNECTOR={conn}\n")));
+        let out = std::process::Command::new("sh").args(["-n", "-c", &s]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[test]
 fn performance_offered_on_tested_pcs_only() {
     assert_eq!(performance::tested_pc("Wyse 5070 Thin Client\n"), Some("Wyse 5070"));
     assert_eq!(performance::tested_pc("HP EliteDesk 800 G5 Desktop Mini\n"), Some("EliteDesk"));

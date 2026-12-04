@@ -1591,5 +1591,12 @@
  "Installs {version}. Sign-in and cameras are kept.": "Installiert {version}. Anmeldung und Kameras bleiben erhalten.",
  "Installing Autodarts {version}...": "Installiere Autodarts {version} …",
  "Autodarts {version} installed and started.": "Autodarts {version} installiert und gestartet.",
- "Invalid version": "Ungültige Version"
+ "Invalid version": "Ungültige Version",
+ "Touch After Power Cuts": "Touch nach Stromausfall",
+ "Off. Touch can stop working after a power cut.": "Aus. Nach einem Stromausfall kann Touch ausfallen.",
+ "Touch after power cuts off.": "Touch nach Stromausfall aus.",
+ "On. If touch is missing at start-up, the PC turns off and on once by itself.": "An. Fehlt Touch beim Start, schaltet sich der PC einmal selbst aus und wieder ein.",
+ "Touch after power cuts on.": "Touch nach Stromausfall an.",
+ "Could not set up touch after power cuts.": "Touch nach Stromausfall konnte nicht eingerichtet werden.",
+ "No touchscreen found.": "Kein Touchscreen gefunden."
 }

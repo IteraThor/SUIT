@@ -7,7 +7,7 @@ use super::hw_overlay_view::summarize_hw_overlay;
 use super::camera_widgets::{opts, segmented};
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
-use crate::core::{boot, debloat, desktop, keyring, performance, power, system, util, video_drivers};
+use crate::core::{boot, debloat, desktop, keyring, performance, power, system, touch_recovery, util, video_drivers};
 use adw::prelude::*;
 use gtk::cairo;
 use std::cell::Cell;
@@ -56,6 +56,7 @@ struct Data {
     keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
     hw_overlay: (bool, serde_json::Value),
+    touch_recovery: Option<bool>,
 }
 
 /// A tile with a button that fixes it, or a green check once it is done.
@@ -177,6 +178,7 @@ pub struct SystemView {
     win_buttons: adw::ToggleGroup,
     extra_buttons: gtk::Switch,
     gnome_osk: gtk::Switch,
+    touch_recovery: (Tile, gtk::Switch),
     video: Fix,
     perf: (Tile, gtk::Switch),
     minimal: (Tile, gtk::Switch),
@@ -214,6 +216,7 @@ impl Page for SystemView {
                 keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
                 hw_overlay: (desktop::is_hw_overlay_enabled(), desktop::get_hw_overlay_config()),
+                touch_recovery: touch_recovery::get_status(),
             },
             move |d| {
                 m.show(&d);
@@ -358,6 +361,12 @@ impl SystemView {
         grid_add(&gt, &et.root);
         let (ot, gnome_osk) = switch_tile("input-touchpad-symbolic", "Always Show Keyboard", "On every text field, not only after a touch.");
         grid_add(&gt, &ot.root);
+        // only once a touchscreen is known
+        let (ut, usb_sw) = switch_tile("ac-adapter-symbolic", "Touch After Power Cuts", "Checking...");
+        grid_add(&gt, &ut.root);
+        if let Some(c) = ut.root.parent() {
+            c.set_visible(false);
+        }
         // On/off and every keyboard setting live on its own page
         let (b_kb, keyboard) = nav_tile("input-keyboard-symbolic", &tr("SUIT Keyboard"));
         keyboard.set_sub(&tr("Checking..."));
@@ -411,6 +420,7 @@ impl SystemView {
             win_buttons,
             extra_buttons,
             gnome_osk,
+            touch_recovery: (ut, usb_sw),
             video,
             perf: (pt, perf),
             minimal: (mt, ms),
@@ -485,6 +495,22 @@ impl SystemView {
             if !m.updating.get() {
                 desktop::set_osk(r.is_active());
             }
+        });
+        let m = me.clone();
+        me.touch_recovery.1.connect_active_notify(move |r| {
+            if m.updating.get() {
+                return;
+            }
+            r.set_sensitive(false);
+            let (m, r, on) = (m.clone(), r.clone(), r.is_active());
+            run_async(
+                move || touch_recovery::set_enabled(on),
+                move |(_, msg)| {
+                    r.set_sensitive(true);
+                    m.win.show_toast(&msg);
+                    m.clone().refresh();
+                },
+            );
         });
         let m = me.clone();
         me.perf.1.connect_active_notify(move |r| {
@@ -621,6 +647,13 @@ impl SystemView {
         self.win_buttons.set_active_name(Some(&t.window_buttons));
         self.extra_buttons.set_active(t.extra_buttons);
         self.gnome_osk.set_active(t.gnome_osk);
+        if let Some(c) = self.touch_recovery.0.root.parent() {
+            c.set_visible(d.touch_recovery.is_some());
+        }
+        if let Some(on) = d.touch_recovery {
+            self.touch_recovery.1.set_active(on);
+            self.touch_recovery.0.set_sub(&touch_recovery::summarize(on));
+        }
         let (needed, video_ok) = d.video;
         self.video.set(
             video_ok,
