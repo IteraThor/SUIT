@@ -3,7 +3,8 @@
 use super::helpers::{alert, ask, icon_button, run_async, set_button_label};
 use super::{Page, Win};
 use crate::core::autodarts::{
-    get_autodarts_cli_binary, install_autodarts, installed_autodarts_version, is_autodarts_installed, is_beta_version, uninstall_autodarts,
+    fetch_autodarts_versions, get_autodarts_cli_binary, install_autodarts, installed_autodarts_version, is_autodarts_installed, is_beta_version,
+    uninstall_autodarts,
 };
 use crate::core::i18n::{tr, trf};
 use crate::core::util::home;
@@ -29,11 +30,17 @@ pub struct AutodartsView {
     btn_start: gtk::Button,
     btn_restart: gtk::Button,
     row_software: adw::ActionRow,
-    row_track: adw::ActionRow,
     btn_reinstall: gtk::Button,
-    btn_track: gtk::Button,
-    /// The installed version is a beta: Reinstall stays on that track, the track button switches back
-    beta: Cell<bool>,
+    track_combo: adw::ComboRow,
+    ver_combo: adw::ComboRow,
+    row_pick: adw::ActionRow,
+    /// The version `autodarts --version` reports
+    installed: RefCell<Option<String>>,
+    /// Versions of (stable, beta) for this machine, newest first, from the official index; None until fetched
+    versions: RefCell<[Option<Vec<String>>; 2]>,
+    fetching: Cell<bool>,
+    /// Set while the dropdowns are filled from code, so their change handlers stay quiet
+    syncing: Cell<bool>,
     spinner: adw::Spinner,
     busy: Cell<bool>,
     child: Cell<Option<glib::Pid>>,
@@ -62,20 +69,18 @@ impl Page for AutodartsView {
             }
             m.btn_restart.set_sensitive(inst);
             let beta = ver.as_deref().is_some_and(is_beta_version);
-            m.beta.set(beta);
+            *m.installed.borrow_mut() = ver.clone();
             m.row_software.set_subtitle(&match (&ver, inst) {
                 (Some(v), _) => trf("Installed version: {version}", &[("version", v)]),
                 (None, true) => tr("Installed, version unknown"),
                 (None, false) => tr("Not installed"),
             });
             set_button_label(&m.btn_reinstall, &tr(if inst { "Reinstall" } else { "Install" }));
-            if beta {
-                m.row_track.set_subtitle(&tr("Beta: the next release, early. Expect rough edges."));
-                set_button_label(&m.btn_track, &tr("Switch to Stable"));
-            } else {
-                m.row_track.set_subtitle(&tr(if inst { "Stable: the current release" } else { "Stable, or the next release early as Beta" }));
-                set_button_label(&m.btn_track, &tr(if inst { "Switch to Beta" } else { "Install Beta" }));
-            }
+            m.syncing.set(true);
+            m.track_combo.set_selected(beta as u32);
+            m.syncing.set(false);
+            m.fill_versions();
+            m.fetch_versions();
         });
     }
 
@@ -148,11 +153,18 @@ impl AutodartsView {
         bi.append(&btn_uninstall);
         ri.add_suffix(&bi);
         exp.add_row(&ri);
-        let row_track = super::helpers::action_row(&tr("Release Track"), "");
-        let btn_track = icon_button("media-playlist-shuffle-symbolic", "Switch to Beta", "secondary-btn", 36, true);
-        btn_track.set_valign(gtk::Align::Center);
-        row_track.add_suffix(&btn_track);
-        exp.add_row(&row_track);
+        let track_combo = adw::ComboRow::new();
+        track_combo.set_title(&tr("Release Track"));
+        track_combo.set_model(Some(&gtk::StringList::new(&[&tr("Stable"), &tr("Beta")])));
+        exp.add_row(&track_combo);
+        let ver_combo = adw::ComboRow::new();
+        ver_combo.set_title(&tr("Version"));
+        exp.add_row(&ver_combo);
+        let row_pick = super::helpers::action_row(&tr("Install Selected Version"), "");
+        let btn_pick = icon_button("folder-download-symbolic", "Install", "secondary-btn", 36, true);
+        btn_pick.set_valign(gtk::Align::Center);
+        row_pick.add_suffix(&btn_pick);
+        exp.add_row(&row_pick);
         let lb = gtk::ListBox::new();
         lb.add_css_class("boxed-list");
         lb.append(&exp);
@@ -172,10 +184,14 @@ impl AutodartsView {
             btn_start,
             btn_restart,
             row_software,
-            row_track,
             btn_reinstall: btn_reinstall.clone(),
-            btn_track: btn_track.clone(),
-            beta: Cell::new(false),
+            track_combo,
+            ver_combo,
+            row_pick,
+            installed: RefCell::new(None),
+            versions: RefCell::new([None, None]),
+            fetching: Cell::new(false),
+            syncing: Cell::new(false),
             spinner,
             busy: Cell::new(false),
             child: Cell::new(None),
@@ -194,9 +210,26 @@ impl AutodartsView {
         let m = me.clone();
         me.btn_restart.connect_clicked(move |_| m.spawn_console(true));
         let m = me.clone();
-        btn_reinstall.connect_clicked(move |_| m.install(Some(m.beta.get())));
+        btn_reinstall.connect_clicked(move |_| {
+            // the installed version exactly; the latest stable when it is unknown
+            let v = m.installed.borrow().clone();
+            m.install(Some((v.as_deref().is_some_and(is_beta_version), v)));
+        });
         let m = me.clone();
-        btn_track.connect_clicked(move |_| m.switch_track());
+        btn_pick.connect_clicked(move |_| m.install_selected());
+        let m = me.clone();
+        me.track_combo.connect_selected_notify(move |_| {
+            if !m.syncing.get() {
+                m.fill_versions();
+            }
+        });
+        let m = me.clone();
+        me.ver_combo.connect_selected_notify(move |_| {
+            if !m.syncing.get() {
+                m.update_pick();
+            }
+        });
+        me.fill_versions();
         let m = me.clone();
         btn_uninstall.connect_clicked(move |_| m.install(None));
         let m = me.clone();
@@ -384,10 +417,83 @@ impl AutodartsView {
         );
     }
 
-    /// Beta to stable goes straight ahead; stable to beta asks first, as the download page warns.
-    fn switch_track(self: &Rc<Self>) {
-        if self.beta.get() {
-            self.install(Some(false));
+    /// Both version lists, once per page: a few KB from the index the official installer reads.
+    fn fetch_versions(self: &Rc<Self>) {
+        if self.fetching.get() || self.versions.borrow().iter().all(|v| v.is_some()) {
+            return;
+        }
+        self.fetching.set(true);
+        let m = self.clone();
+        run_async(
+            || [fetch_autodarts_versions(false), fetch_autodarts_versions(true)],
+            move |lists| {
+                m.fetching.set(false);
+                let mut got = m.versions.borrow_mut();
+                for (slot, l) in got.iter_mut().zip(lists) {
+                    if l.is_some() {
+                        *slot = l;
+                    }
+                }
+                drop(got);
+                m.fill_versions();
+            },
+        );
+    }
+
+    fn selected_beta(&self) -> bool {
+        self.track_combo.selected() == 1
+    }
+
+    /// The Version dropdown for the selected track: "Latest" first, then every version, the installed one marked.
+    fn fill_versions(&self) {
+        let beta = self.selected_beta();
+        self.track_combo.set_subtitle(&tr(if beta { "The next release, early. Expect rough edges." } else { "The current release" }));
+        let installed = self.installed.borrow().clone();
+        let list = self.versions.borrow()[beta as usize].clone();
+        let mut items = vec![match list.as_ref().and_then(|l| l.first()) {
+            Some(v) => trf("Latest ({version})", &[("version", v)]),
+            None => tr("Latest"),
+        }];
+        for v in list.iter().flatten() {
+            items.push(if Some(v) == installed.as_ref() { trf("{version} (installed)", &[("version", v)]) } else { v.clone() });
+        }
+        let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+        self.syncing.set(true);
+        self.ver_combo.set_model(Some(&gtk::StringList::new(&refs)));
+        self.ver_combo.set_selected(0);
+        self.syncing.set(false);
+        self.ver_combo.set_subtitle(&match (&list, self.fetching.get()) {
+            (Some(_), _) => String::new(),
+            (None, true) => tr("Loading the version list..."),
+            (None, false) => tr("Version list unavailable: the latest release is installed"),
+        });
+        self.update_pick();
+    }
+
+    /// (beta, Some(version)) as selected; None as the version means the track's latest.
+    fn selected(&self) -> (bool, Option<String>) {
+        let beta = self.selected_beta();
+        let i = self.ver_combo.selected() as usize;
+        let v = if i == 0 { None } else { self.versions.borrow()[beta as usize].as_ref().and_then(|l| l.get(i - 1).cloned()) };
+        (beta, v)
+    }
+
+    fn update_pick(&self) {
+        let (beta, v) = self.selected();
+        let what = match &v {
+            Some(v) => v.clone(),
+            None if beta => tr("the latest Beta"),
+            None => tr("the latest Stable release"),
+        };
+        self.row_pick.set_subtitle(&trf("Installs {version}. Sign-in and cameras are kept.", &[("version", &what)]));
+    }
+
+    /// The selected version; moving to the beta track asks first, as the download page warns.
+    fn install_selected(self: &Rc<Self>) {
+        let target = self.selected();
+        let on_beta = self.installed.borrow().as_deref().is_some_and(is_beta_version);
+        if !target.0 || on_beta {
+            self.install(Some(target));
             return;
         }
         let d = alert(
@@ -400,30 +506,31 @@ impl AutodartsView {
         let m = self.clone();
         ask(&self.nav, d, move |r| {
             if r == "beta" {
-                m.install(Some(true));
+                m.install(Some(target.clone()));
             }
         });
     }
 
-    /// `Some(beta)` installs that track, `None` uninstalls.
-    fn install(self: &Rc<Self>, track: Option<bool>) {
+    /// `Some((beta, version))` installs that version (None: the track's latest), `None` uninstalls.
+    fn install(self: &Rc<Self>, target: Option<(bool, Option<String>)>) {
         if self.busy.replace(true) {
             return;
         }
-        let install = track.is_some();
+        let install = target.is_some();
         self.spinner.set_visible(true);
-        self.win.show_toast(&tr(match track {
-            Some(true) => "Installing Autodarts Beta...",
-            Some(false) => "Installing Autodarts...",
-            None => "Uninstalling Autodarts...",
-        }));
+        self.win.show_toast(&match &target {
+            Some((_, Some(v))) => trf("Installing Autodarts {version}...", &[("version", v)]),
+            Some((true, None)) => tr("Installing Autodarts Beta..."),
+            Some((false, None)) => tr("Installing Autodarts..."),
+            None => tr("Uninstalling Autodarts..."),
+        });
         // The console goes first: it can hold the API port the new daemon needs
         if let Some(p) = self.child.take() {
             unsafe { libc::kill(p.0, libc::SIGKILL) };
             self.console_active.set(false);
         }
         let m = self.clone();
-        run_async(move || match track { Some(beta) => install_autodarts(beta), None => uninstall_autodarts() }, move |(ok, msg)| {
+        run_async(move || match target { Some((beta, v)) => install_autodarts(beta, v.as_deref()), None => uninstall_autodarts() }, move |(ok, msg)| {
             m.busy.set(false);
             m.spinner.set_visible(false);
             m.win.show_toast(&msg);

@@ -437,9 +437,35 @@ pub fn is_beta_version(v: &str) -> bool {
     v.contains('-')
 }
 
-/// Install the official Autodarts v2 release (stable or beta track) and configure the user systemd service.
-/// Re-running it is also how the track is switched.
-pub fn install_autodarts(beta: bool) -> (bool, String) {
+/// What the official installer calls this machine's headless build ("linux-amd64", ...).
+fn release_platform() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Some("linux-amd64"),
+        "aarch64" => Some("linux-arm64"),
+        "arm" => Some("linux-armv7l"),
+        _ => None,
+    }
+}
+
+/// Every headless version of a track for this machine, newest first, from the index the official installer reads.
+pub fn fetch_autodarts_versions(beta: bool) -> Option<Vec<String>> {
+    let url = format!("https://releases.autodarts.com/headless/downloads/downloads.{}.json", if beta { "beta" } else { "stable" });
+    let v = http::get_json(&url, 8.0)?;
+    let list = v.get("platforms")?.get(release_platform()?)?.as_array()?;
+    Some(list.iter().filter_map(|e| e.get("version")?.as_str()).filter(|v| is_safe_version(v)).map(String::from).collect())
+}
+
+/// Version strings go into a shell command: digits, letters, dots and dashes only.
+fn is_safe_version(v: &str) -> bool {
+    !v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// Install the official Autodarts release and configure the user systemd service: the latest of a track, or
+/// `version` exactly (its track follows from it). Re-running it is also how the track or version is switched.
+pub fn install_autodarts(beta: bool, version: Option<&str>) -> (bool, String) {
+    if version.is_some_and(|v| !is_safe_version(v)) {
+        return (false, tr("Invalid version"));
+    }
     let user = username();
     let h = home();
     // 1. Preserve existing credentials and camera settings
@@ -464,8 +490,12 @@ pub fn install_autodarts(beta: bool) -> (bool, String) {
         std::thread::sleep(Duration::from_millis(500));
     }
     // 4. Run official installer (https: the script runs with sudo rights; pipefail: a failed download fails)
-    let track = if beta { "--beta" } else { "--stable" };
-    let r = run_shell(&format!("set -o pipefail; curl -fsSL https://autodarts.sh | bash -s -- --headless {}", track), Some(600));
+    let pick = match version {
+        Some(v) => format!("--version {}", v),
+        None if beta => "--beta".into(),
+        None => "--stable".into(),
+    };
+    let r = run_shell(&format!("set -o pipefail; curl -fsSL https://autodarts.sh | bash -s -- --headless {}", pick), Some(600));
     run(&["sudo", "-n", "usermod", "-aG", "video", &user], Some(10));
     if r.code != 0 {
         log::warn!("Installer script returned {}: {}", r.code, r.stderr);
@@ -518,7 +548,10 @@ pub fn install_autodarts(beta: bool) -> (bool, String) {
         run_shell("systemctl --user restart autodarts.service 2>/dev/null || true", Some(10));
     }
     log::info!("Autodarts installation/upgrade completed successfully");
-    let msg = if beta { tr("Autodarts Beta installed and started.") } else { tr("Autodarts installed and started.") };
+    let msg = match installed_autodarts_version() {
+        Some(v) => trf("Autodarts {version} installed and started.", &[("version", &v)]),
+        None => tr("Autodarts installed and started."),
+    };
     (true, msg)
 }
 
