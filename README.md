@@ -86,5 +86,6 @@ The Autodarts console in one page: sign in, start and stop, calibrate, and set u
 * **In-Page Controls**: adds Power, Restart and Exit buttons to the Autodarts page, plus an optional button for your board light (WLED, Tasmota or Shelly).
 
 <div align="center">
-  <img src="docs/assets/screenshots/06-kiosk-controls.png" alt="Kiosk mode with In-Page Controls" width="560">
+  <img src="docs/assets/screenshots/04-kiosk.png" alt="Kiosk Mode with scenes" width="560">
+  <img src="docs/assets/screenshots/06-kiosk-controls.png" alt="In-Page Controls" width="560">
 </div>
