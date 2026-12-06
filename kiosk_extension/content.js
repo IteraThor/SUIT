@@ -3,10 +3,7 @@
 // 1. play.autodarts.com: Native header trigger button + sleek anchored dropdown popover
 // 2. localhost:3180: Native Chakra UI dark "← Back to Game" return button
 
-(function () {
-  if (window.__suitKioskInitialized) return;
-  window.__suitKioskInitialized = true;
-
+function suitKioskInit() {
   const isConfigHost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
   const isConfigPort = window.location.port === "3180" || window.location.port === "3182";
 
@@ -523,4 +520,13 @@
   });
 
   observer.observe(document.documentElement, { childList: true, subtree: true });
+}
+
+// A kiosk screen other than the main one shows its page without controls; ask the background first
+(function () {
+  if (window.__suitKioskInitialized) return;
+  window.__suitKioskInitialized = true;
+  chrome.runtime.sendMessage({ action: "controls_wanted" }, (resp) => {
+    if (chrome.runtime.lastError || !resp || resp.show !== false) suitKioskInit();
+  });
 })();

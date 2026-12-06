@@ -489,7 +489,8 @@ pub fn signin_dir() -> PathBuf {
 pub fn profile_dir(id: &str) -> PathBuf {
     profiles_root().join(id)
 }
-/// Per screen: `<id>.host` (pid of its connected native host) and `<id>.page` (the page it was last sent).
+/// Per screen: `<id>.host` (pid of its connected native host), `<id>.page` (the page it was last sent) and
+/// `<id>.controls` ("1" when its page shows the In-Page Controls).
 pub fn runtime_dir() -> PathBuf {
     let base = std::env::var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
     base.join("suit-kiosk-screens")
@@ -566,7 +567,7 @@ fn alive(pid: i32) -> bool {
     std::path::Path::new(&format!("/proc/{}", pid)).exists()
 }
 
-/// Is a SUIT Kiosk Screen extension connected for `id` (so a new page arrives without a restart)?
+/// Is the kiosk extension of screen `id` connected (so a new page arrives without a restart)?
 pub fn host_connected(id: &str) -> bool {
     std::fs::read_to_string(runtime_dir().join(format!("{}.host", id))).ok().and_then(|s| s.trim().parse::<i32>().ok()).is_some_and(alive)
 }
@@ -574,6 +575,11 @@ pub fn host_connected(id: &str) -> bool {
 /// The page `id` was last sent (or started with).
 pub fn shown_page(id: &str) -> Option<String> {
     std::fs::read_to_string(runtime_dir().join(format!("{}.page", id))).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Does screen `id` show the In-Page Controls (set when its browser starts: only the main screen's does)?
+pub fn shows_controls(id: &str) -> bool {
+    std::fs::read_to_string(runtime_dir().join(format!("{}.controls", id))).is_ok_and(|s| s.trim() == "1")
 }
 
 pub fn set_shown_page(id: &str, url: &str) {
@@ -604,8 +610,9 @@ pub fn launch(s: &Screen, url: &str) -> bool {
         log::info!("Kiosk screen {}: login copied from the sign-in profile", s.id);
     }
     seed_profile(&profile);
-    let ext = super::kiosk::sync_screen_extension();
+    let ext = super::kiosk::sync_kiosk_extension();
     super::kiosk::write_profile_manifest(&profile);
+    super::kiosk::remove_old_screen_extension();
     let browser = super::kiosk::resolve_browser(None);
     let mut args: Vec<String> = vec![browser];
     args.extend(super::kiosk::base_kiosk_flags());
@@ -614,14 +621,10 @@ pub fn launch(s: &Screen, url: &str) -> bool {
     // brings up this kiosk page instead of opening a browser on the main screen
     args.push(format!("--class={}", KIOSK_APP_CLASS));
     args.push(format!("--user-data-dir={}", profile.display()));
-    // the main screen's kiosk also gets the In-Page Controls (power, exit kiosk), as it is the one you touch
-    let controls = super::kiosk::get_extension_path();
-    if main && controls.exists() {
-        let controls = std::fs::canonicalize(&controls).unwrap_or(controls);
-        args.push(format!("--load-extension={},{}", ext.display(), controls.display()));
-    } else {
-        args.push(format!("--load-extension={}", ext.display()));
-    }
+    // only the main screen's kiosk shows the In-Page Controls (power, exit kiosk), as it is the one you touch;
+    // the extension asks `suit kiosk-host`, which reads this
+    let _ = write_file(runtime_dir().join(format!("{}.controls", s.id)), if main { "1" } else { "0" });
+    args.push(format!("--load-extension={}", ext.display()));
     if !s.sound {
         args.push("--mute-audio".into());
     }

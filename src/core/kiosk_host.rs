@@ -1,6 +1,6 @@
-//! Chrome native messaging host for the kiosk extensions (`suit kiosk-host`): power off, reboot, exit kiosk
-//! and dartboard light control for the In-Page Controls; for a kiosk screen's SUIT Kiosk Screen extension, a
-//! port that stays open and carries the page to show. Messages are 4-byte native-endian length + JSON on
+//! Chrome native messaging host for the SUIT Kiosk Controls extension (`suit kiosk-host`): power off, reboot,
+//! exit kiosk and dartboard light control for the In-Page Controls; in a kiosk screen's browser, a port that
+//! stays open and carries the page to show. Messages are 4-byte native-endian length + JSON on
 //! stdin/stdout.
 use super::kiosk_screens;
 use super::light;
@@ -151,9 +151,9 @@ pub fn main() -> i32 {
                     let _ = super::util::write_file(&m, &std::process::id().to_string());
                     marker = Some(m);
                     watch_screen(id.clone());
-                    json!({"status": "ok", "action": "screen_hello", "screen": id})
+                    json!({"status": "ok", "action": "screen_hello", "screen": id, "controls": kiosk_screens::shows_controls(&id)})
                 }
-                Some(id) => json!({"status": "ok", "action": "screen_hello", "screen": id}),
+                Some(id) => json!({"status": "ok", "action": "screen_hello", "screen": id, "controls": kiosk_screens::shows_controls(&id)}),
                 None => json!({"status": "error", "error": "not a kiosk screen browser"}),
             }
         } else {

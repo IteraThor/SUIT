@@ -5,9 +5,11 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// SUIT Kiosk Controls (kiosk_extension/, fixed by its manifest key): in-page controls and kiosk screen page switches.
 pub const EXTENSION_ID: &str = "ifmcoidaalmjijjhnpafmjngeceapboj";
-/// The SUIT Kiosk Screen extension (kiosk_screen_extension/, fixed by its manifest key): page switches.
-pub const SCREEN_EXTENSION_ID: &str = "aiadbndoeobnghiobeebelcecnhghkko";
+/// The separate SUIT Kiosk Screen extension older SUIT versions loaded into kiosk screens, now part of Kiosk Controls.
+/// A kiosk screen browser started before the update still runs it: its host stays allowed until it is removed.
+pub const OLD_SCREEN_EXTENSION_ID: &str = "aiadbndoeobnghiobeebelcecnhghkko";
 pub const NATIVE_HOST_NAME: &str = "com.suit.kiosk";
 pub const CHROMIUM_CONF_PATH: &str = "/etc/chromium/chromium.conf";
 pub const SYSTEM_NATIVE_MESSAGING_DIR: &str = "/etc/chromium/native-messaging-hosts";
@@ -41,10 +43,7 @@ pub fn extension_dir() -> PathBuf {
 pub fn installed_extension_dir() -> PathBuf {
     home().join(".local/share/suit/kiosk_extension")
 }
-pub fn screen_extension_dir() -> PathBuf {
-    project_dir().join("kiosk_screen_extension")
-}
-pub fn installed_screen_extension_dir() -> PathBuf {
+pub fn old_screen_extension_dir() -> PathBuf {
     home().join(".local/share/suit/kiosk_screen_extension")
 }
 pub fn user_desktop_path() -> PathBuf {
@@ -77,6 +76,24 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copy the extension to the user data folder, deleting files a newer version no longer has (`host/` stays).
+/// A profile that had an older version keeps running its cached background script, even with the newer one on
+/// disk (Chromium 158, --load-extension): the copy names it by version, so an update gets a new file name.
+fn copy_extension() -> std::io::Result<()> {
+    let (src, inst) = (extension_dir(), installed_extension_dir());
+    copy_tree(&src, &inst)?;
+    for e in std::fs::read_dir(&inst)?.flatten() {
+        if e.path().is_file() && !src.join(e.file_name()).exists() {
+            std::fs::remove_file(e.path())?;
+        }
+    }
+    let manifest = std::fs::read_to_string(inst.join("manifest.json"))?;
+    let version = serde_json::from_str::<serde_json::Value>(&manifest).ok().and_then(|v| v["version"].as_str().map(String::from)).unwrap_or_default();
+    let worker = format!("background-{}.js", version);
+    std::fs::rename(inst.join("background.js"), inst.join(&worker))?;
+    std::fs::write(inst.join("manifest.json"), manifest.replace("\"background.js\"", &format!("\"{}\"", worker)))
+}
+
 /// Write the host launcher that runs `suit kiosk-host` (in `dir`/host/).
 fn write_host_launcher(dir: &Path) -> PathBuf {
     let p = dir.join("host").join(HOST_LAUNCHER);
@@ -90,15 +107,16 @@ fn write_host_launcher(dir: &Path) -> PathBuf {
 
 /// Syncs the latest extension files to the user data directory if already installed.
 pub fn sync_extension_files() {
-    if installed_screen_extension_dir().exists() {
-        sync_screen_extension();
-        let root = super::kiosk_screens::profiles_root();
-        for e in std::fs::read_dir(&root).into_iter().flatten().flatten() {
-            write_profile_manifest(&e.path());
+    let profiles: Vec<PathBuf> = std::fs::read_dir(super::kiosk_screens::profiles_root()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    if !profiles.is_empty() || old_screen_extension_dir().exists() {
+        sync_kiosk_extension();
+        for p in &profiles {
+            write_profile_manifest(p);
         }
     }
+    remove_old_screen_extension();
     if installed_extension_dir().exists() && extension_dir().exists() {
-        let _ = copy_tree(&extension_dir(), &installed_extension_dir());
+        let _ = copy_extension();
         let host = write_host_launcher(&installed_extension_dir());
         // Manifests of older installs point at another host (the Python SUIT's suit_kiosk_host.py): re-point them
         let m = manifest(&host);
@@ -126,6 +144,14 @@ pub fn is_permanent_extension_installed() -> bool {
         || std::fs::read_to_string(user_desktop_path()).map(|c| c.contains("--load-extension")).unwrap_or(false)
 }
 
+fn allowed_origins() -> Vec<String> {
+    let mut ids = vec![EXTENSION_ID];
+    if old_screen_extension_dir().exists() {
+        ids.push(OLD_SCREEN_EXTENSION_ID);
+    }
+    ids.iter().map(|id| format!("chrome-extension://{}/", id)).collect()
+}
+
 fn manifest(host: &Path) -> String {
     let path = std::fs::canonicalize(host).unwrap_or_else(|_| host.to_path_buf());
     serde_json::to_string_pretty(&json!({
@@ -133,7 +159,7 @@ fn manifest(host: &Path) -> String {
         "description": "SUIT Kiosk System Control Bridge",
         "path": path.to_string_lossy(),
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{}/", EXTENSION_ID), format!("chrome-extension://{}/", SCREEN_EXTENSION_ID)],
+        "allowed_origins": allowed_origins(),
     }))
     .unwrap()
 }
@@ -145,7 +171,7 @@ pub fn install_permanent_extension() -> (bool, String) {
         let inst = installed_extension_dir();
         std::fs::create_dir_all(&inst)?;
         if extension_dir().exists() {
-            copy_tree(&extension_dir(), &inst)?;
+            copy_extension()?;
         }
         let host = write_host_launcher(&inst);
         ensure_native_messaging_host(Some(&host));
@@ -255,21 +281,57 @@ pub fn ensure_native_messaging_host(host: Option<&Path>) -> bool {
     true
 }
 
-/// Copy the SUIT Kiosk Screen extension to the user data folder (with its host launcher); its path.
-pub fn sync_screen_extension() -> PathBuf {
-    let inst = installed_screen_extension_dir();
-    if screen_extension_dir().exists() {
-        if let Err(e) = copy_tree(&screen_extension_dir(), &inst) {
-            log::error!("Failed copying the kiosk screen extension: {}", e);
+/// Copy the SUIT Kiosk Controls extension to the user data folder (with its host launcher); its path.
+pub fn sync_kiosk_extension() -> PathBuf {
+    let inst = installed_extension_dir();
+    if extension_dir().exists() {
+        if let Err(e) = copy_extension() {
+            log::error!("Failed copying the kiosk extension: {}", e);
         }
     }
     write_host_launcher(&inst);
     std::fs::canonicalize(&inst).unwrap_or(inst)
 }
 
+/// The separate SUIT Kiosk Screen extension is part of Kiosk Controls now: delete its folder once no kiosk
+/// screen browser runs it any more (one started before the update keeps it until it closes). A browser started
+/// without it no longer lists it, so the profiles need nothing.
+pub fn remove_old_screen_extension() {
+    let old = old_screen_extension_dir();
+    if !old.exists() {
+        return;
+    }
+    let in_use = super::kiosk_screens::running().values().any(|pid| super::kiosk_screens::cmdline(*pid).contains("/kiosk_screen_extension"));
+    if in_use {
+        log::info!("Old SUIT Kiosk Screen extension still in use by a kiosk screen: removed once it closes");
+        return;
+    }
+    match std::fs::remove_dir_all(&old) {
+        Ok(()) => {
+            log::info!("Removed the old SUIT Kiosk Screen extension ({})", old.display());
+            // the host no longer allows it
+            let m = manifest(&write_host_launcher(&installed_extension_dir()));
+            let mut files: Vec<PathBuf> = native_messaging_dirs().iter().map(|d| d.join(format!("{}.json", NATIVE_HOST_NAME))).collect();
+            for e in std::fs::read_dir(super::kiosk_screens::profiles_root()).into_iter().flatten().flatten() {
+                files.push(e.path().join("NativeMessagingHosts").join(format!("{}.json", NATIVE_HOST_NAME)));
+            }
+            for p in files.iter().filter(|p| p.exists()) {
+                if std::fs::read_to_string(p).ok().as_deref() != Some(m.as_str()) {
+                    let _ = write_file(p, &m);
+                }
+            }
+            let sys = PathBuf::from(format!("{}/{}.json", SYSTEM_NATIVE_MESSAGING_DIR, NATIVE_HOST_NAME));
+            if sys.exists() && std::fs::read_to_string(&sys).ok().as_deref() != Some(m.as_str()) {
+                sudo_write(&sys.to_string_lossy(), &m);
+            }
+        }
+        Err(e) => log::warn!("Could not remove the old SUIT Kiosk Screen extension: {}", e),
+    }
+}
+
 /// A Chromium profile of its own (`--user-data-dir`) looks for native hosts inside it.
 pub fn write_profile_manifest(profile: &Path) {
-    let host = installed_screen_extension_dir().join("host").join(HOST_LAUNCHER);
+    let host = installed_extension_dir().join("host").join(HOST_LAUNCHER);
     let p = profile.join("NativeMessagingHosts").join(format!("{}.json", NATIVE_HOST_NAME));
     let m = manifest(&host);
     if std::fs::read_to_string(&p).ok().as_deref() != Some(m.as_str()) {
