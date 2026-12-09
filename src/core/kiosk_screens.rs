@@ -267,6 +267,24 @@ impl Config {
         true
     }
 
+    /// Screen `id` shows `url` now, outside the scenes: the next scene switch (or `restore_page`) brings the
+    /// scene's page back. True when its page changes.
+    pub fn show_page(&mut self, id: &str, url: &str) -> bool {
+        if self.screen(id).is_none() {
+            return false;
+        }
+        let url = normalize_url(url);
+        self.recent.retain(|u| u != &url);
+        self.recent.insert(0, url.clone());
+        self.recent.truncate(RECENT_MAX);
+        self.current.insert(id.into(), url.clone()) != Some(url)
+    }
+
+    /// The page the shown scene has for screen `id`.
+    pub fn scene_page_of(&self, id: &str) -> String {
+        self.active_scene().map(|sc| Self::scene_page(sc, id)).unwrap_or_else(|| DEFAULT_URL.into())
+    }
+
     /// A new scene `name`, starting as a copy of the one shown now. False for an empty or taken name.
     pub fn add_scene(&mut self, name: &str) -> bool {
         let name = name.trim();
@@ -960,6 +978,25 @@ pub fn set_scene_page(scene: &str, id: &str, url: &str) -> Result<(), String> {
     save(&mut cfg);
     if now {
         deliver(&cfg, &[id.to_string()]);
+    }
+    Ok(())
+}
+
+/// Screen `id` shows `url` now (sent from a browser), until the next scene switch; `None` for `url`: back to
+/// the shown scene's page.
+pub fn send_page(id: &str, url: Option<&str>) -> Result<(), String> {
+    let mut cfg = load();
+    if cfg.screen(id).is_none() {
+        return Err(format!("{} is not a kiosk screen", id));
+    }
+    if cfg.mirror.is_some() {
+        return Err("The kiosk is off: the screens mirror the touchscreen now".into());
+    }
+    let url = url.map(String::from).unwrap_or_else(|| cfg.scene_page_of(id));
+    if cfg.show_page(id, &url) {
+        save(&mut cfg);
+        deliver(&cfg, &[id.to_string()]);
+        log::info!("Kiosk screen {}: sent {}", id, url);
     }
     Ok(())
 }

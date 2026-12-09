@@ -101,6 +101,43 @@ pub fn handle_action(action: &str) -> Value {
     }
 }
 
+/// The kiosk screens, for a browser's Send to Kiosk Screen: name, the page each shows, and whether that page
+/// is the scene's or one sent.
+fn list_screens() -> Value {
+    let cfg = kiosk_screens::load();
+    let run = kiosk_screens::running();
+    let screens: Vec<Value> = cfg
+        .screens
+        .iter()
+        .map(|s| {
+            let page = cfg.page(&s.id);
+            let scene_page = cfg.scene_page_of(&s.id);
+            json!({"id": s.id, "name": s.name, "connector": s.connector, "page": page, "label": kiosk_screens::page_label(&page),
+                   "sent": page != scene_page, "scene_label": kiosk_screens::page_label(&scene_page), "running": run.contains_key(&s.id)})
+        })
+        .collect();
+    json!({"status": "ok", "action": "list_screens", "scene": cfg.scene, "mirror": cfg.mirror.is_some(), "screens": screens})
+}
+
+/// Actions that carry more than their name.
+fn handle(action: &str, msg: &Value) -> Value {
+    match action {
+        "list_screens" => list_screens(),
+        "send_to_screen" | "restore_screen" => {
+            let id = msg["screen"].as_str().unwrap_or("");
+            let url = msg["url"].as_str().filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            if action == "send_to_screen" && url.is_none() {
+                return json!({"status": "error", "error": "Only web pages (http, https) can be sent"});
+            }
+            match kiosk_screens::send_page(id, if action == "send_to_screen" { url } else { None }) {
+                Ok(()) => json!({"status": "ok", "action": action, "screen": id}),
+                Err(e) => json!({"status": "error", "action": action, "error": e}),
+            }
+        }
+        _ => handle_action(action),
+    }
+}
+
 /// The kiosk screen whose browser started this host: the nearest ancestor with a kiosk screen profile.
 fn own_screen() -> Option<String> {
     let mut pid = std::os::unix::process::parent_id() as i32;
@@ -157,7 +194,7 @@ pub fn main() -> i32 {
                 None => json!({"status": "error", "error": "not a kiosk screen browser"}),
             }
         } else {
-            handle_action(action)
+            handle(action, &msg)
         };
         if send_message(&reply).is_err() {
             break;

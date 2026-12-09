@@ -1,0 +1,66 @@
+/* Send to Kiosk Screen: Autodarts' dark look, like the In-Page Controls */
+body {
+  margin: 0;
+  width: 320px;
+  background: #1b1f29;
+  color: #f7f8fa;
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+header { padding: 14px 16px 10px; border-bottom: 1px solid #292c33; }
+.title { font-size: 15px; font-weight: 600; }
+.page {
+  margin-top: 4px;
+  color: #b8bcc5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+main { padding: 8px; }
+.note { padding: 10px 8px; color: #b8bcc5; }
+.note.error { color: #ff8a80; }
+.screen {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.screen:hover:not(:disabled), .screen:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+.screen:disabled { cursor: default; opacity: 0.5; }
+.screen svg { flex: none; width: 22px; height: 22px; fill: #b8bcc5; }
+.info { flex: 1; min-width: 0; }
+.name { font-weight: 600; }
+.now { color: #b8bcc5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #292c33;
+  color: #b8bcc5;
+  font-size: 11px;
+}
+.badge.ok { background: #1f4d2e; color: #9be3b0; }
+.row { display: flex; align-items: center; }
+.row .screen { flex: 1; min-width: 0; }
+.restore {
+  flex: none;
+  margin-left: 4px;
+  padding: 6px 10px;
+  border: 1px solid #292c33;
+  border-radius: 8px;
+  background: transparent;
+  color: #b8bcc5;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.restore:hover { background: rgba(255, 255, 255, 0.08); color: #f7f8fa; }
+footer { padding: 0 16px 12px; color: #b8bcc5; font-size: 12px; }
+footer:empty { display: none; }

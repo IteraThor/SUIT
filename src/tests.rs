@@ -565,6 +565,14 @@ fn kiosk_scenes() {
     assert_eq!(cfg.scenes.len(), 1);
     assert_eq!(cfg.scene, FIRST_SCENE);
     assert_eq!(cfg.page("tv3"), DEFAULT_URL);
+    // a page sent from a browser shows outside the scenes, until the next scene switch
+    assert!(cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc"));
+    assert_eq!(cfg.page("tv3"), "https://www.youtube.com/watch?v=abc");
+    assert_eq!(cfg.scene_page_of("tv3"), DEFAULT_URL);
+    assert!(!cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc"));
+    assert!(!cfg.show_page("nope", "x.com"));
+    assert_eq!(cfg.switch_scene(FIRST_SCENE).unwrap(), vec!["tv3".to_string()]);
+    assert_eq!(cfg.page("tv3"), DEFAULT_URL);
 }
 
 #[test]

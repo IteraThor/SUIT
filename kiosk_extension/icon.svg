@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Send to Kiosk Screen: a page goes up onto the screen. Rendered to icon.png (the toolbar needs a PNG). -->
+  <path d="M54 95 h20 l4 16 h-28 z" fill="#2f4b55" stroke="#1b2a30" stroke-width="5" stroke-linejoin="round"/>
+  <rect x="30" y="110" width="68" height="14" rx="7" fill="#1e5b6b" stroke="#1b2a30" stroke-width="5"/>
+  <rect x="3.5" y="4.5" width="121" height="92" rx="14" fill="#1e5b6b" stroke="#1b2a30" stroke-width="5"/>
+  <path d="M8.5 18 a12 12 0 0 1 12 -9 h87 a12 12 0 0 1 12 9" fill="none" stroke="#2a7182" stroke-width="4" stroke-linecap="round"/>
+  <rect x="13" y="15" width="102" height="71" rx="6" fill="#f7f9fa" stroke="#1b2a30" stroke-width="4"/>
+  <path d="M64 22 L89 47 H74.5 V76 H53.5 V47 H39 Z" fill="#f2761e" stroke="#1b2a30" stroke-width="4" stroke-linejoin="round"/>
+</svg>
