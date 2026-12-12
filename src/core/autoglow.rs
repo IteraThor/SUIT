@@ -417,6 +417,8 @@ pub struct AutoGlowStatus {
     pub enabled: bool,
     /// The AutoGlow Bridge extension in the browsers; None while AutoGlow is not running
     pub extension: Option<ExtensionState>,
+    /// What TVs and phones need from this PC; checked while the service is there
+    pub screens: ScreenSetup,
 }
 
 /// The older copies with the services that run them; a service of a folder that is no copy (gone, or SUIT's own
@@ -453,14 +455,17 @@ pub fn get_status() -> AutoGlowStatus {
     let inst = get_install_dir();
     let unit = systemd::get_status(SERVICE_NAME, Scope::System);
     let ud = unit_dir();
+    let version = inst.as_ref().map(|d| get_version(d)).unwrap_or_default();
+    let service_present = unit.active_state != "nofile" && Path::new(UNIT_PATH).is_file() && inst.is_some() && ud == inst;
     AutoGlowStatus {
         installed: inst.is_some(),
         // AutoGlow 1 used the same service name
         legacy: Path::new(UNIT_PATH).is_file() && !ud.as_ref().is_some_and(|u| is_autoglow_dir(u)),
         old_installs: describe_old_installs(),
-        version: inst.as_ref().map(|d| get_version(d)).unwrap_or_default(),
+        screens: if service_present { screen_setup(&version) } else { ScreenSetup::default() },
+        version,
         is_git: inst.as_ref().map(|d| d.join(".git").exists()).unwrap_or(false),
-        service_present: unit.active_state != "nofile" && Path::new(UNIT_PATH).is_file() && inst.is_some() && ud == inst,
+        service_present,
         running: unit.active_state == "active",
         enabled: unit.unit_file_state == "enabled",
         extension: if unit.active_state == "active" { extension_state() } else { None },
@@ -778,9 +783,10 @@ fn copy_user_data(src: &Path, dst: &Path, overwrite: bool) -> std::io::Result<Ve
 /// Stop and remove the service, the browser extension policies (SUIT's removal one too) and the SELinux labels of old copies.
 fn remove_system_parts(old: &[PathBuf]) -> bool {
     let script = format!(
-        "systemctl disable --now {} 2>/dev/null || true; rm -f {} {}; {}",
+        "systemctl disable --now {} 2>/dev/null || true; rm -f {} {} {}; {}",
         SERVICE_NAME,
         UNIT_PATH,
+        PORT80_DROPIN,
         remove_policy_files().join(" "),
         forget_folders_script(old)
     );
@@ -1273,6 +1279,100 @@ pub fn set_enabled(enabled: bool) -> bool {
         log::warn!("systemctl {} autoglow failed: {}", a, r.stderr.trim());
     }
     r.code == 0
+}
+
+// ---------------------------------------------------------------- TV screens
+
+/// The same file AutoGlow's install.sh writes
+const WIFI_CONF: &str = "/etc/NetworkManager/conf.d/90-autoglow-wifi-powersave.conf";
+const WIFI_CONF_TEXT: &str = "[connection]\n# AutoGlow: TVs stutter when the PC saves power on WiFi\nwifi.powersave = 2\n";
+const PORT80_DROPIN: &str = "/etc/systemd/system/autoglow.service.d/port80.conf";
+/// The first AutoGlow that also answers on port 80: the short address http://<PC>/tv
+const PORT80_SINCE: &str = "0.74.0";
+
+/// What TVs, phones and other screens need from this PC (AutoGlow's install.sh sets the same); all false: ready.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScreenSetup {
+    /// The firewall blocks 8080 (or 80)
+    pub firewall_closed: bool,
+    /// The service may not use port 80
+    pub no_port80: bool,
+    /// Connected WiFi devices that save power: TVs stutter
+    pub wifi_power_save: Vec<String>,
+}
+
+impl ScreenSetup {
+    pub fn ready(&self) -> bool {
+        !self.firewall_closed && !self.no_port80 && self.wifi_power_save.is_empty()
+    }
+}
+
+/// Whether firewalld's --list-ports opens a TCP port: "8080/tcp" or a range "1025-65535/tcp"
+pub fn port_listed(list: &str, port: u16) -> bool {
+    list.split_whitespace().any(|p| {
+        let Some((range, "tcp")) = p.split_once('/') else { return false };
+        let (a, b) = range.split_once('-').unwrap_or((range, range));
+        matches!((a.parse::<u16>(), b.parse::<u16>()), (Ok(a), Ok(b)) if a <= port && port <= b)
+    })
+}
+
+fn sudo(args: &[&str], timeout: u64) -> super::util::Output {
+    let mut a = vec!["sudo", "-n"];
+    a.extend_from_slice(args);
+    run(&a, Some(timeout))
+}
+
+pub fn screen_setup(version: &str) -> ScreenSetup {
+    let port80 = !version.is_empty() && version_key(version) >= version_key(PORT80_SINCE);
+    // not firewall-cmd --state: it waits 10 s for a firewalld that does not run
+    let firewall_closed = run(&["systemctl", "is-active", "firewalld"], Some(10)).stdout.trim() == "active" && {
+        let ports = sudo(&["firewall-cmd", "--list-ports"], 10).stdout;
+        let http = sudo(&["firewall-cmd", "--list-services"], 10).stdout.split_whitespace().any(|s| s == "http");
+        !port_listed(&ports, 8080) || (port80 && !http && !port_listed(&ports, 80))
+    };
+    let unit = run(&["systemctl", "show", SERVICE_NAME, "-p", "User", "-p", "AmbientCapabilities"], Some(10)).stdout;
+    let prop = |k: &str| unit.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
+    let user = prop("User=");
+    let no_port80 = port80 && !(user.is_empty() || user == "root" || prop("AmbientCapabilities=").contains("cap_net_bind_service"));
+    let wifi_power_save = run(&["nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device"], Some(10))
+        .stdout
+        .lines()
+        .filter_map(|l| match l.split(':').collect::<Vec<_>>()[..] {
+            [dev, "wifi", "connected", ..] => Some(dev.to_string()),
+            _ => None,
+        })
+        .filter(|d| run(&["iw", "dev", d, "get", "power_save"], Some(5)).stdout.contains(": on"))
+        .collect();
+    ScreenSetup { firewall_closed, no_port80, wifi_power_save }
+}
+
+/// Sets what is missing the way AutoGlow's install.sh does, so it counts at once and after a restart; then checks again.
+pub fn fix_screen_setup(need: &ScreenSetup, version: &str) -> (bool, String) {
+    if need.firewall_closed {
+        sudo(&["firewall-cmd", "--permanent", "--add-port=8080/tcp"], 20);
+        sudo(&["firewall-cmd", "--permanent", "--add-service=http"], 20);
+        sudo(&["firewall-cmd", "--reload"], 30);
+    }
+    if need.no_port80 {
+        let _ = sudo(&["mkdir", "-p", "/etc/systemd/system/autoglow.service.d"], 10).ok()
+            && super::util::sudo_write(PORT80_DROPIN, "[Service]\n# Port 80 too, so TVs open http://<PC>/tv without a port\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n")
+            && sudo(&["systemctl", "daemon-reload"], 30).ok()
+            // only a running AutoGlow: one stopped on purpose stays stopped
+            && sudo(&["systemctl", "try-restart", SERVICE_NAME], 60).ok();
+    }
+    if !need.wifi_power_save.is_empty() {
+        super::util::sudo_write(WIFI_CONF, WIFI_CONF_TEXT);
+        sudo(&["nmcli", "general", "reload", "conf"], 20);
+        for d in &need.wifi_power_save {
+            sudo(&["iw", "dev", d, "set", "power_save", "off"], 10);
+        }
+    }
+    let after = screen_setup(version);
+    if after.ready() {
+        return (true, tr("AutoGlow is ready for TV screens."));
+    }
+    log::warn!("TV screen settings still missing after the fix: {:?}", after);
+    (false, tr("Some settings could not be set. Try Repair in the ⋮ menu."))
 }
 
 /// SUIT's clone in ~/Autoglow-2: a folder that only holds AutoGlow

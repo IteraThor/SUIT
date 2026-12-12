@@ -1598,5 +1598,15 @@
  "On. If touch is missing at start-up, the PC turns off and on once by itself.": "An. Fehlt Touch beim Start, schaltet sich der PC einmal selbst aus und wieder ein.",
  "Touch after power cuts on.": "Touch nach Stromausfall an.",
  "Could not set up touch after power cuts.": "Touch nach Stromausfall konnte nicht eingerichtet werden.",
- "No touchscreen found.": "Kein Touchscreen gefunden."
+ "No touchscreen found.": "Kein Touchscreen gefunden.",
+ "TV screens": "TV-Bildschirme",
+ "Ready": "Bereit",
+ "Opens ports 8080 and 80 in the firewall, lets AutoGlow use port 80 and turns WiFi power saving off.": "Öffnet die Ports 8080 und 80 in der Firewall, erlaubt AutoGlow Port 80 und schaltet das WLAN-Energiesparen aus.",
+ "The firewall blocks TVs and phones": "Die Firewall sperrt Fernseher und Handys aus",
+ "No short address without :8080": "Keine kurze Adresse ohne :8080",
+ "WiFi power saving is on, TVs stutter": "WLAN-Energiesparen ist an, Fernseher ruckeln",
+ "Firewall, port and WiFi are set up for TVs and phones.": "Firewall, Port und WLAN sind für Fernseher und Handys eingerichtet.",
+ "Setting up...": "Richte ein …",
+ "AutoGlow is ready for TV screens.": "AutoGlow ist bereit für TV-Bildschirme.",
+ "Some settings could not be set. Try Repair in the ⋮ menu.": "Einige Einstellungen ließen sich nicht setzen. Versuche „Reparieren“ im ⋮-Menü."
 }

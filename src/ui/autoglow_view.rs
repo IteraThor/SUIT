@@ -74,6 +74,10 @@ pub struct AutoGlowView {
     items: Vec<gtk::Button>,
     autostart_tile: gtk::Box,
     autostart: gtk::Switch,
+    /// What TVs and phones need from this PC: Ready, or what is missing with a Fix button
+    screens: Tile,
+    screens_ok: gtk::Label,
+    screens_btn: gtk::Button,
     update_notice: Tile,
     update_btn: gtk::Button,
     ext_notice: Tile,
@@ -179,6 +183,18 @@ impl AutoGlowView {
         at.end.append(&autostart);
         main.append(&at.root);
 
+        let screens = tile("video-display-symbolic", &tr("TV screens"));
+        let screens_ok = tag(&tr("Ready"), "ok");
+        let screens_btn = gtk::Button::with_label(&tr("Fix it"));
+        screens_btn.add_css_class("suggested-action");
+        screens_btn.add_css_class("pill");
+        screens_btn.set_valign(gtk::Align::Center);
+        screens_btn.set_tooltip_text(Some(&tr("Opens ports 8080 and 80 in the firewall, lets AutoGlow use port 80 and turns WiFi power saving off.")));
+        screens.end.append(&screens_ok);
+        screens.end.append(&screens_btn);
+        screens.root.set_visible(false);
+        main.append(&screens.root);
+
         let (update_notice, update_btn) = notice("software-update-available-symbolic", "");
         update_btn.set_label(&tr("Update"));
         main.append(&update_notice.root);
@@ -208,6 +224,9 @@ impl AutoGlowView {
             items,
             autostart_tile: at.root,
             autostart,
+            screens,
+            screens_ok,
+            screens_btn,
             update_notice,
             update_btn,
             ext_notice,
@@ -229,6 +248,8 @@ impl AutoGlowView {
         });
         let m = me.clone();
         me.ext_btn.connect_clicked(move |_| m.on_extension());
+        let m = me.clone();
+        me.screens_btn.connect_clicked(move |_| m.on_fix_screens());
         let m = me.clone();
         me.old_btn.connect_clicked(move |_| m.confirm_install("Repairing...", false));
         let m = me.clone();
@@ -394,6 +415,23 @@ impl AutoGlowView {
         self.items[I_UNINSTALL].set_visible(s.installed);
 
         self.autostart_tile.set_visible(has_service);
+
+        // TVs and phones: firewall, port 80, WiFi power saving
+        let scr = &s.screens;
+        let missing: Vec<String> = [
+            (scr.firewall_closed, "The firewall blocks TVs and phones"),
+            (scr.no_port80, "No short address without :8080"),
+            (!scr.wifi_power_save.is_empty(), "WiFi power saving is on, TVs stutter"),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, t)| tr(t))
+        .collect();
+        self.screens.root.set_visible(has_service);
+        self.screens.set_sub(&if missing.is_empty() { tr("Firewall, port and WiFi are set up for TVs and phones.") } else { missing.join(" · ") });
+        self.screens_ok.set_visible(missing.is_empty());
+        self.screens_btn.set_visible(!missing.is_empty());
+        if missing.is_empty() { self.screens.root.remove_css_class("ks-notice") } else { self.screens.root.add_css_class("ks-notice") }
         self.loading.set(true);
         self.autostart.set_active(s.enabled);
         self.loading.set(false);
@@ -435,6 +473,7 @@ impl AutoGlowView {
         self.main_btn.set_sensitive(!busy);
         self.more.set_sensitive(!busy);
         self.autostart_tile.set_sensitive(!busy);
+        self.screens.root.set_sensitive(!busy);
         self.update_notice.root.set_sensitive(!busy);
         self.ext_notice.root.set_sensitive(!busy);
         self.old_notice.root.set_sensitive(!busy);
@@ -478,6 +517,14 @@ impl AutoGlowView {
             if running { "Stopping..." } else { "Starting..." },
             None,
         );
+    }
+
+    fn on_fix_screens(self: &Rc<Self>) {
+        let (need, version) = {
+            let s = self.status.borrow();
+            (s.screens.clone(), s.version.clone())
+        };
+        self.run_task(Box::new(move || autoglow::fix_screen_setup(&need, &version)), "Setting up...", None);
     }
 
     fn on_restart(self: &Rc<Self>) {

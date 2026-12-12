@@ -1012,3 +1012,21 @@ fn video_drivers_swap_per_gpu_vendor() {
     assert_eq!(driver_swap_for_vendor("0x1002"), Some(("mesa-va-drivers", "mesa-va-drivers-freeworld")));
     assert_eq!(driver_swap_for_vendor("0x10de"), None);
 }
+
+#[test]
+fn autoglow_firewall_ports() {
+    use crate::core::autoglow::port_listed;
+    assert!(port_listed("8080/tcp 47984/tcp", 8080));
+    // Fedora Workstation's zone opens a range
+    assert!(port_listed("1025-65535/udp 1025-65535/tcp", 8080));
+    assert!(!port_listed("1025-65535/tcp", 80));
+    assert!(!port_listed("8080/udp", 8080));
+    assert!(!port_listed("", 8080));
+}
+
+/// The real check on this PC, read-only: cargo test screen_setup_here -- --ignored --nocapture
+#[test]
+#[ignore]
+fn screen_setup_here() {
+    println!("{:?}", crate::core::autoglow::screen_setup("0.74.0"));
+}
