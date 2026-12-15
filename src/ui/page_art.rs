@@ -22,10 +22,10 @@ pub enum Art {
 impl Art {
     pub fn of(url: &str) -> Art {
         match ks::page_label(url).as_str() {
-            "AD Follow Board" => Art::Board,
+            "AD Follow Board" | "AD Follow Board (TV)" | "AG Club Stats + Board" => Art::Board,
             "Play Autodarts" => Art::Autodarts,
             "AG Studio" => Art::Studio,
-            "AG Dashboard" => Art::Dash,
+            "AG Dashboard" | "AG Club Stats" => Art::Dash,
             "AutoGlow" => Art::AutoGlow,
             _ => Art::Web,
         }

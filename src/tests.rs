@@ -501,6 +501,11 @@ fn kiosk_screen_ids_and_pages() {
     assert_eq!(page_label("http://localhost:8080/"), "AutoGlow");
     assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_STUDIO_URL), "AG Studio");
     assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_DASHBOARD_URL), "AG Dashboard");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_CLUB_URL), "AG Club Stats");
+    assert_eq!(page_label(crate::core::kiosk_screens::AUTOGLOW_CLUB_FOLLOW_URL), "AG Club Stats + Board");
+    let tv = crate::core::kiosk_screens::board_follow_tv_url("11179e9c-be45-4c61-957e-b5f11ee70a5f").unwrap();
+    assert_eq!(tv, "https://play.autodarts.com/boards/11179e9c-be45-4c61-957e-b5f11ee70a5f/follow?agtv=1");
+    assert_eq!(page_label(&tv), "AD Follow Board (TV)");
     assert_eq!(page_label("https://www.youtube.com/watch?v=1"), "youtube.com");
 }
 

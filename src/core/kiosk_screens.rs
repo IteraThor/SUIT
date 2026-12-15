@@ -22,6 +22,10 @@ pub const DEFAULT_URL: &str = "https://play.autodarts.com/";
 /// (and is autoglow-<hostname>.local when another board took the name).
 pub const AUTOGLOW_STUDIO_URL: &str = "http://localhost:8080/studio/live";
 pub const AUTOGLOW_DASHBOARD_URL: &str = "http://localhost:8080/tournament/live";
+/// AutoGlow's Club Stats on a TV, and the same following this PC's board: the live match while it plays
+/// (AutoGlow opens the board's follow page in the Bridge's TV mode), Club Stats in between.
+pub const AUTOGLOW_CLUB_URL: &str = "http://localhost:8080/club/live";
+pub const AUTOGLOW_CLUB_FOLLOW_URL: &str = "http://localhost:8080/club/live?follow=1";
 /// The AutoGlow address older SUIT versions saved for kiosk pages.
 const OLD_AUTOGLOW_HOST: &str = "http://autoglow.local:8080";
 /// The follow page of an Autodarts board: its live match, for a screen to watch.
@@ -31,11 +35,28 @@ pub fn board_follow_url(board_id: &str) -> Option<String> {
     ok.then(|| format!("https://play.autodarts.com/boards/{}/follow", id))
 }
 
+/// The follow page in the AutoGlow Bridge's TV mode: only the scores and the board, no buttons, no taps.
+pub fn board_follow_tv_url(board_id: &str) -> Option<String> {
+    board_follow_url(board_id).map(|u| format!("{}?agtv=1", u))
+}
+
 /// The pages suggested for a kiosk screen, before the ones used before: Autodarts, this PC's board (its id
-/// from the Autodarts config), AutoGlow Studio and Dashboard.
+/// from the Autodarts config) as it is and in TV mode, AutoGlow Studio, Dashboard and Club Stats (also
+/// following the board).
 pub fn suggested() -> Vec<String> {
-    let board = board_follow_url(&super::autodarts::read_stored_auth(None).0);
-    [Some(DEFAULT_URL.to_string()), board, Some(AUTOGLOW_STUDIO_URL.into()), Some(AUTOGLOW_DASHBOARD_URL.into())].into_iter().flatten().collect()
+    let id = super::autodarts::read_stored_auth(None).0;
+    [
+        Some(DEFAULT_URL.to_string()),
+        board_follow_url(&id),
+        board_follow_tv_url(&id),
+        Some(AUTOGLOW_STUDIO_URL.into()),
+        Some(AUTOGLOW_DASHBOARD_URL.into()),
+        Some(AUTOGLOW_CLUB_URL.into()),
+        Some(AUTOGLOW_CLUB_FOLLOW_URL.into()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 /// The window class (Wayland app id) of the kiosk pages, and the hidden app GNOME files them under.
 pub const KIOSK_APP_CLASS: &str = "suit-kiosk";
@@ -160,17 +181,21 @@ pub fn normalize_url(url: &str) -> String {
 pub fn page_label(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let (path, query) = rest[host.len()..].split_once('?').unwrap_or((&rest[host.len()..], ""));
+    let flag = |k: &str| query.split('&').any(|p| p == format!("{}=1", k));
     if host.ends_with("autodarts.com") || host.ends_with("autodarts.io") {
-        let path = rest[host.len()..].trim_end_matches('/');
+        let path = path.trim_end_matches('/');
         if path.starts_with("/boards/") && path.ends_with("/follow") {
-            "AD Follow Board".into()
+            if flag("agtv") { "AD Follow Board (TV)".into() } else { "AD Follow Board".into() }
         } else {
             "Play Autodarts".into()
         }
     } else if host.starts_with("autoglow") || host == "localhost:8080" || host == "127.0.0.1:8080" {
-        let path = rest[host.len()..].trim_start_matches('/');
+        let path = path.trim_start_matches('/');
         if path.starts_with("studio") {
             "AG Studio".into()
+        } else if path.starts_with("club") {
+            if query.split('&').any(|p| p.starts_with("follow=")) { "AG Club Stats + Board".into() } else { "AG Club Stats".into() }
         } else if path.starts_with("dashboard") || path.starts_with("tournament") {
             "AG Dashboard".into()
         } else {
