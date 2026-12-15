@@ -687,6 +687,18 @@ fn extension_install_copies_subfolders() {
 }
 
 #[test]
+fn kiosk_screens_extension_placement() {
+    // the position fallback for windows move_to_monitor() did not move (tools/kiosk-screens-test/unit.js)
+    let dir = desktop::kiosk_screens_source_dir();
+    assert!(dir.join("placement.js").is_file());
+    let unit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/kiosk-screens-test/unit.js");
+    match std::process::Command::new("gjs").arg("-m").arg(&unit).output() {
+        Ok(out) => assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        Err(e) => eprintln!("gjs not available, placement tests skipped: {e}"),
+    }
+}
+
+#[test]
 fn bundled_keyboard_extension_is_complete() {
     let dir = desktop::osk_source_dir();
     for f in ["metadata.json", "extension.js", "keyboard.js", "model.js", "emitter.js", "settings.js", "swipe.js", "glide.js", "pc.js", "snippets.js", "stylesheet.css"] {

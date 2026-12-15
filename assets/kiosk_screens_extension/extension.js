@@ -7,6 +7,7 @@ import St from 'gi://St';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { QuickSettingsItem, SystemIndicator } from 'resource:///org/gnome/shell/ui/quickSettings.js';
+import { frameOnMonitor } from './placement.js';
 
 const LOG_PREFIX = '[SUIT Kiosk Screens]';
 
@@ -20,6 +21,8 @@ const USER_DATA_DIR = '--user-data-dir=';
 const RELOAD_DELAY_MS = 120;
 // a new window is placed once shown, or after this at the latest
 const SHOW_TIMEOUT_MS = 1500;
+// a move by position may land a moment later on Wayland: checked once more after this
+const MOVE_CHECK_MS = 250;
 const SCENES_ICON = 'video-display-symbolic';
 const MIRROR_ICON = 'view-mirror-symbolic';
 const MIRROR_CHECK_MS = 3000;
@@ -239,6 +242,7 @@ class WindowGuard {
         this._idleId = 0;
         this._grabbing = false;
         this._showWaits = new Map(); // new window -> { handler id, timeout id }, until it shows
+        this._moveChecks = new Map(); // moved window -> timeout id of its second look
 
         global.display.connectObject(
             'window-created', (display, win) => this._onCreated(win),
@@ -318,7 +322,56 @@ class WindowGuard {
         if (this._grabbing || monitors.home < 0)
             return;
         if (monitors.used.has(win.get_monitor()))
-            win.move_to_monitor(monitors.home);
+            this._moveToMonitor(win, monitors.home);
+    }
+
+    /* move_to_monitor() can do nothing at all (seen with a normal Chromium window that GNOME kept on the
+       kiosk screen, behind the page): every move is checked, and moved by position when it did not happen. */
+    _moveToMonitor(win, index) {
+        const from = win.get_monitor();
+        if (from === index)
+            return;
+        win.move_to_monitor(index);
+        if (win.get_monitor() === index)
+            return;
+        const what = `${win.get_wm_class() ?? '?'} (pid ${win.get_pid()}) from monitor ${from} to ${index}`;
+        console.log(`${LOG_PREFIX} move_to_monitor had no effect on ${what}, moving it by position`);
+        // a fullscreen or maximized window keeps its size: out of that state, moved, back in
+        const fullscreen = win.is_fullscreen();
+        const maximized = win.get_maximize_flags?.() ?? 0;
+        if (fullscreen)
+            win.unmake_fullscreen();
+        if (maximized) {
+            try {
+                win.unmaximize(); // GNOME 49 and later
+            } catch (e) {
+                win.unmaximize(Meta.MaximizeFlags.BOTH);
+            }
+        }
+        const old = win.get_frame_rect();
+        const fromArea = from >= 0 ? win.get_work_area_for_monitor(from) : null;
+        const to = frameOnMonitor(old, fromArea, win.get_work_area_for_monitor(index));
+        if (to.width < old.width || to.height < old.height)
+            win.move_resize_frame(true, to.x, to.y, to.width, to.height);
+        else
+            win.move_frame(true, to.x, to.y);
+        if (maximized)
+            win.set_maximize_flags ? win.set_maximize_flags(maximized) : win.maximize();
+        if (fullscreen)
+            win.make_fullscreen();
+        if (win.get_monitor() !== index)
+            this._checkMoveLater(win, index, what);
+    }
+
+    _checkMoveLater(win, index, what) {
+        if (this._moveChecks.has(win))
+            return;
+        this._moveChecks.set(win, GLib.timeout_add(GLib.PRIORITY_DEFAULT, MOVE_CHECK_MS, () => {
+            this._moveChecks.delete(win);
+            if (win.get_compositor_private() && win.get_monitor() !== index)
+                console.warn(`${LOG_PREFIX} could not move ${what}, it is on monitor ${win.get_monitor()}`);
+            return GLib.SOURCE_REMOVE;
+        }));
     }
 
     /* The first normal window of a screen's browser is its page; its popups and dialogs are not. */
@@ -347,8 +400,7 @@ class WindowGuard {
         }
         if (win.minimized)
             win.unminimize();
-        if (win.get_monitor() !== target)
-            win.move_to_monitor(target);
+        this._moveToMonitor(win, target);
         if (!win.is_fullscreen())
             win.make_fullscreen();
         // a page on the main screen at login: GNOME opens its overview over it
@@ -365,6 +417,9 @@ class WindowGuard {
             GLib.source_remove(wait.timeout);
         }
         this._showWaits.clear();
+        for (const id of this._moveChecks.values())
+            GLib.source_remove(id);
+        this._moveChecks.clear();
         for (const win of this._kioskWindows.values())
             win.disconnectObject(this);
         this._kioskWindows.clear();

@@ -636,6 +636,11 @@ pub fn guard_active() -> bool {
     super::desktop::extension_state(super::desktop::KIOSK_SCREENS_UUID) == Some("ACTIVE")
 }
 
+/// An update installed newer kiosk-screens extension files than the running GNOME Shell has loaded.
+pub fn guard_outdated() -> bool {
+    super::desktop::extension_needs_relogin(super::desktop::KIOSK_SCREENS_UUID, &super::desktop::kiosk_screens_user_dir())
+}
+
 /// Is `connector` the main screen (GNOME's primary display) now?
 fn is_main(connector: &str) -> bool {
     display::get_current_mutter_state(2).as_ref().and_then(master).as_deref() == Some(connector)

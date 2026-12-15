@@ -36,7 +36,9 @@ fn snapshot() -> Snap {
     let touch = st.as_ref().map(ks::touch_connectors).unwrap_or_default();
     let cfg = ks::load();
     // only pages on screens other than the main one need the shell extension
-    let relogin = cfg.screens.iter().any(|s| Some(&s.connector) != master.as_ref()) && !ks::guard_active();
+    // or an update installed newer extension files than GNOME Shell runs (it loads them at login)
+    let relogin = (cfg.screens.iter().any(|s| Some(&s.connector) != master.as_ref()) && !ks::guard_active())
+        || (!cfg.screens.is_empty() && ks::guard_outdated());
     let running = ks::running().into_keys().collect();
     Snap { st, master, touch, cfg, relogin, running }
 }
