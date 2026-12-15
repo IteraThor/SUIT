@@ -918,7 +918,16 @@ fn chromium_lock_block_drops_only_stale_locks() {
     let fake = home.join("chromium-browser/chromium-browser");
     std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
     std::fs::copy("/usr/bin/sleep", &fake).unwrap();
-    let mut browser = std::process::Command::new(&fake).arg("30").spawn().unwrap();
+    // another test thread forking right after the copy can briefly hold it open for writing (ETXTBSY)
+    let mut browser = (0..50)
+        .find_map(|_| match std::process::Command::new(&fake).arg("30").spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }
+            r => Some(r.unwrap()),
+        })
+        .expect("fake chromium stayed busy");
     // the lock as Chromium leaves it, then the block as the wrapper sources it; true when the lock is still there
     let run = |owner: String| {
         for f in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
