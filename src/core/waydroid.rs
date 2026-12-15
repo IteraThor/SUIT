@@ -67,8 +67,10 @@ fn session_running() -> bool {
 }
 
 pub fn waydroid_debloat_and_seamless() -> (bool, String) {
+    // Android reads persist.sys.locale when it boots (there is no system_locales setting), so this applies
+    // from the next Waydroid start
     let loc = get_system_locale();
-    run(&["sudo", "-n", "waydroid", "shell", "settings", "put", "system", "system_locales", &loc], Some(30));
+    run(&["sudo", "-n", "lxc-attach", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "--", "setprop", "persist.sys.locale", &loc], Some(30));
     let disables = [
         "pm disable-user --user 0 org.lineageos.jelly",
         "pm disable-user --user 0 com.android.calculator2",
@@ -85,8 +87,8 @@ pub fn waydroid_debloat_and_seamless() -> (bool, String) {
         "settings put global policy_control immersive.full=*",
     ];
     run_with_input(&["sudo", "-n", "waydroid", "shell"], &(disables.join("\n") + "\n"), Some(60));
-    // native fullscreen mode rather than a floating freeform window
-    run(&["waydroid", "prop", "set", "persist.waydroid.multi_windows", "false"], Some(20));
+    // each Android app in its own desktop window, like a native app (from the next Waydroid start)
+    run(&["waydroid", "prop", "set", "persist.waydroid.multi_windows", "true"], Some(20));
     run(&["waydroid", "prop", "set", "persist.waydroid.dark_theme", "true"], Some(20));
     let (w, h) = get_primary_screen_resolution();
     run(&["waydroid", "prop", "set", "persist.waydroid.width", &w.to_string()], Some(20));
@@ -145,14 +147,6 @@ pub fn install_aurora_store() -> (bool, String) {
     }
 }
 
-pub fn ensure_darts_scorer_launcher() -> Option<PathBuf> {
-    None
-}
-
-pub fn pin_darts_scorer_to_dash() -> bool {
-    false
-}
-
 pub fn get_primary_screen_resolution() -> (i32, i32) {
     let mons = super::display::get_monitors();
     if let Some(p) = mons.iter().find(|m| m.is_primary).or(mons.first()) {
@@ -204,15 +198,16 @@ pub fn launch_aurora_store() -> (bool, String) {
 
 pub fn launch_darts_scorer() -> (bool, String) {
     if is_darts_scorer_installed() {
-        if let Some(l) = ensure_darts_scorer_launcher() {
-            pin_darts_scorer_to_dash();
-            if spawn(&[&l.to_string_lossy()]) {
-                let (vm, virt) = is_virtual_machine();
-                if vm {
-                    return (true, trf("Launched Darts Scorer. Note: Running in a virtual machine ({virt_type}).", &[("virt_type", &virt)]));
-                }
-                return (true, "Launched Darts Scorer.".into());
+        // waydroid starts its session itself when needed
+        if run(&["systemctl", "is-active", "waydroid-container"], Some(5)).stdout.trim() != "active" {
+            run(&["sudo", "-n", "systemctl", "start", "waydroid-container"], Some(60));
+        }
+        if spawn(&["waydroid", "app", "launch", "de.muetzner.dartsscorer"]) {
+            let (vm, virt) = is_virtual_machine();
+            if vm {
+                return (true, trf("Launched Darts Scorer. Note: Running in a virtual machine ({virt_type}).", &[("virt_type", &virt)]));
             }
+            return (true, "Launched Darts Scorer.".into());
         }
     }
     launch_aurora_store()

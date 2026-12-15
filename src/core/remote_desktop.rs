@@ -1,6 +1,6 @@
 //! Configure GNOME Remote Desktop (RDP sharing and remote control).
 use super::i18n::{tr, trf};
-use super::util::{home, hostname, run, spawn};
+use super::util::{has_cmd, home, hostname, run, spawn};
 use regex::RegexBuilder;
 use std::path::{Path, PathBuf};
 
@@ -144,6 +144,10 @@ fn ensure_tls_cert() -> bool {
     let _ = std::fs::create_dir_all(&dir);
     let (crt, key) = (dir.join("rdp-tls.crt"), dir.join("rdp-tls.key"));
     let (crt, key) = (crt.to_string_lossy(), key.to_string_lossy());
+    // Fedora Workstation does not always ship the openssl command (only its libraries)
+    if !has_cmd("openssl") {
+        run(&["sudo", "-n", "dnf", "install", "-y", "openssl"], Some(300));
+    }
     let subj = format!("/CN={}", hostname());
     run(&["openssl", "req", "-new", "-newkey", "rsa:4096", "-days", "3650", "-nodes", "-x509", "-subj", &subj, "-keyout", &key, "-out", &crt], Some(60));
     run(&["chmod", "600", &key], Some(5));
