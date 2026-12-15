@@ -593,6 +593,7 @@ impl Win {
     pub fn open_named_page(&self, name: &str) {
         log::info!("Opening page {} on request", name);
         match name {
+            "advanced_users" => self.open_advanced_users_page(),
             "keyboard" => self.open_keyboard_page(),
             "system" => self.open_system_page(),
             "hw_overlay" => self.open_hw_overlay_page(),

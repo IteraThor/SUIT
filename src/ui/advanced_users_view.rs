@@ -1,20 +1,19 @@
 //! Advanced utilities: Desktop Sharing, Tailscale VPN, and the Android Darts Scorer via Waydroid.
-use super::helpers::{copy_to_clipboard, group, icon_button, page_shell, run_async, switch_row, BadgeOrButton};
+use super::helpers::{group, icon_button, page_shell, run_async, switch_row, BadgeOrButton};
 use super::{Page, Win};
 use crate::core::i18n::{tr, trf};
 use crate::core::{remote_desktop, tailscale, util, waydroid};
 use adw::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub struct AdvancedUsersView {
     nav: adw::NavigationPage,
     win: Win,
     updating_rdp: Cell<bool>,
-    rdp_info: RefCell<String>,
     row_sharing: adw::SwitchRow,
     row_control: adw::SwitchRow,
-    row_rdp_info: adw::ActionRow,
+    row_ssh: adw::SwitchRow,
     row_tailscale: adw::ActionRow,
     tail: BadgeOrButton,
     grp_waydroid: adw::PreferencesGroup,
@@ -36,20 +35,12 @@ impl Page for AdvancedUsersView {
             m.row_sharing.set_active(r.enabled);
             m.row_control.set_active(r.remote_control);
             m.row_control.set_sensitive(r.enabled);
-            if r.enabled {
-                let ip = if r.ip.is_empty() { r.hostname.clone() } else { r.ip.clone() };
-                let user = if r.username.is_empty() { "autodarts".into() } else { r.username.clone() };
-                let pw = if r.password.is_empty() { "autodarts".into() } else { r.password.clone() };
-                m.row_rdp_info.set_visible(true);
-                m.row_rdp_info.set_subtitle(&super::helpers::esc(&trf(
-                    "Connect to {ip}:{port} (User: {user} / Password: {pw})",
-                    &[("ip", &ip), ("port", &r.port), ("user", &user), ("pw", &pw)],
-                )));
-                *m.rdp_info.borrow_mut() = format!("Host: {}:{}\nUsername: {}\nPassword: {}", ip, r.port, user, pw);
-            } else {
-                m.row_rdp_info.set_visible(false);
-                m.rdp_info.borrow_mut().clear();
-            }
+            m.updating_rdp.set(false);
+        });
+        let m = self.clone();
+        run_async(remote_desktop::is_ssh_enabled, move |on| {
+            m.updating_rdp.set(true);
+            m.row_ssh.set_active(on);
             m.updating_rdp.set(false);
         });
         let m = self.clone();
@@ -103,20 +94,8 @@ impl AdvancedUsersView {
         gr.add(&row_sharing);
         let row_control = switch_row("Remote Control", "Allow remote keyboard, mouse, and touch control.");
         gr.add(&row_control);
-        let row_rdp_info = adw::ActionRow::new();
-        row_rdp_info.set_title(&tr("Connection Details"));
-        row_rdp_info.set_subtitle(&tr("Checking connection details..."));
-        let ra = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        ra.set_valign(gtk::Align::Center);
-        let b_copy = icon_button("edit-copy-symbolic", "Copy Info", "secondary-btn compact-btn", 34, false);
-        let b_settings = icon_button("preferences-system-symbolic", "Settings", "secondary-btn compact-btn", 34, false);
-        b_settings.connect_clicked(|_| {
-            remote_desktop::open_gnome_sharing_settings();
-        });
-        ra.append(&b_copy);
-        ra.append(&b_settings);
-        row_rdp_info.add_suffix(&ra);
-        gr.add(&row_rdp_info);
+        let row_ssh = switch_row("Secure Shell", "Allow logging in to this PC from a terminal on another device (SSH).");
+        gr.add(&row_ssh);
         let gt = group(&tr("Tailscale VPN"), "");
         main.append(&gt);
         let row_tailscale = super::helpers::action_row(&tr("Tailscale VPN"), &tr("Remote network access for board management."));
@@ -137,10 +116,9 @@ impl AdvancedUsersView {
             nav,
             win: win.clone(),
             updating_rdp: Cell::new(false),
-            rdp_info: RefCell::new(String::new()),
             row_sharing,
             row_control,
-            row_rdp_info,
+            row_ssh,
             row_tailscale,
             tail,
             grp_waydroid: gw,
@@ -210,12 +188,20 @@ impl AdvancedUsersView {
             m.clone().refresh();
         });
         let m = me.clone();
-        b_copy.connect_clicked(move |_| {
-            let i = m.rdp_info.borrow().clone();
-            if !i.is_empty() {
-                copy_to_clipboard(&i);
-                m.win.show_toast("Connection details copied to clipboard.");
+        me.row_ssh.connect_active_notify(move |r| {
+            if m.updating_rdp.get() {
+                return;
             }
+            r.set_sensitive(false);
+            let (m, r, on) = (m.clone(), r.clone(), r.is_active());
+            run_async(
+                move || remote_desktop::set_ssh(on),
+                move |(_, msg)| {
+                    r.set_sensitive(true);
+                    m.win.show_toast(&msg);
+                    m.clone().refresh();
+                },
+            );
         });
         let m = me.clone();
         me.tail.button.connect_clicked(move |b| m.on_tailscale(b));

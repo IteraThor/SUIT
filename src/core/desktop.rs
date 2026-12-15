@@ -10,6 +10,7 @@ pub const HW_OVERLAY_UUID: &str = "hw-overlay@suit";
 pub const MINIMAL_DESKTOP_UUID: &str = "minimal-desktop@suit";
 pub const KIOSK_SCREENS_UUID: &str = "kiosk-screens@suit";
 pub const OSK_UUID: &str = "osk@suit";
+pub const NO_OVERVIEW_UUID: &str = "no-overview@suit";
 
 pub const HW_OVERLAY_METRICS: [&str; 14] = [
     "cpu", "temp", "ram", "gpu", "disk", "net", "ip_local", "ip_tailscale", "load", "uptime", "ad_state", "ad_fps", "ad_cams", "ad_proc",
@@ -61,6 +62,12 @@ pub fn kiosk_screens_source_dir() -> PathBuf {
 }
 pub fn kiosk_screens_user_dir() -> PathBuf {
     ext_dir(KIOSK_SCREENS_UUID)
+}
+pub fn no_overview_source_dir() -> PathBuf {
+    asset("no_overview_extension")
+}
+pub fn no_overview_user_dir() -> PathBuf {
+    ext_dir(NO_OVERVIEW_UUID)
 }
 pub fn osk_source_dir() -> PathBuf {
     asset("osk_extension")
@@ -345,6 +352,7 @@ pub fn install_suit_extensions() -> anyhow::Result<()> {
     install_minimal_desktop_files();
     install_extension_files(&kiosk_screens_source_dir(), &kiosk_screens_user_dir());
     install_extension_files(&osk_source_dir(), &osk_user_dir());
+    install_extension_files(&no_overview_source_dir(), &no_overview_user_dir());
     Ok(())
 }
 
@@ -493,6 +501,23 @@ pub fn set_minimal_desktop(enabled: bool) -> (bool, String) {
         "active" => (true, "Minimal desktop turned on.".into()),
         "failed" => (false, "Minimal desktop failed to start. Check the GNOME Shell log.".into()),
         _ => (true, "Minimal desktop installed. Log out and back in once to apply it.".into()),
+    }
+}
+
+pub fn is_no_overview_enabled() -> bool {
+    is_extension_enabled(NO_OVERVIEW_UUID, &no_overview_user_dir())
+}
+
+/// Start on the desktop after login instead of GNOME's Activities overview. Only login is affected, so a
+/// newly installed extension needs no relogin to count as done: the next login uses it.
+pub fn set_no_overview(enabled: bool) -> (bool, String) {
+    if !enabled {
+        disable_extension(NO_OVERVIEW_UUID);
+        return (true, "GNOME will open the Activities overview after login again.".into());
+    }
+    match enable_extension(NO_OVERVIEW_UUID, &no_overview_source_dir(), &no_overview_user_dir()) {
+        "failed" => (false, "Desktop at login failed to start. Check the GNOME Shell log.".into()),
+        _ => (true, "The desktop shows after the next login, without the Activities overview.".into()),
     }
 }
 

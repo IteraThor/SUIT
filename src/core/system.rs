@@ -12,6 +12,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
         ("Automatic Login", "Configuring unattended auto-login"),
         ("Keyring Password", "Unlocking GNOME Keyring for passwordless boot"),
         ("Appearance & Theme", "Applying dark theme and organizing app grid"),
+        ("Desktop at Login", "Skipping the Activities overview after login"),
     ];
     if include_touch {
         defs.push(("Touchscreen Tweaks", "Enlarging UI elements and touchscreen controls"));
@@ -42,6 +43,7 @@ pub fn apply_all_system_and_apps(user: &str, include_touch: bool, step: &(dyn Fn
                 }
             }
             "Appearance & Theme" => desktop::apply_desktop_visuals(),
+            "Desktop at Login" => desktop::set_no_overview(true),
             "Touchscreen Tweaks" => {
                 // some USB-C touch monitors lose touch after a power cut; not counted as a failure, the
                 // Touchscreen tab shows it as off

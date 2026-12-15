@@ -1,0 +1,11 @@
+{
+  "name": "SUIT Desktop at Login",
+  "description": "Starts on the desktop instead of the Activities overview after login.",
+  "uuid": "no-overview@suit",
+  "shell-version": [
+    "49",
+    "50",
+    "51"
+  ],
+  "version": 1
+}

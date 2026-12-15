@@ -53,6 +53,7 @@ struct Data {
     touch: desktop::TouchSettings,
     perf: performance::Status,
     minimal: (bool, bool),
+    no_overview: bool,
     keyboard: (bool, bool, serde_json::Value),
     fast_boot: ((usize, usize), Option<f64>),
     hw_overlay: (bool, serde_json::Value),
@@ -169,6 +170,7 @@ pub struct SystemView {
     power: Fix,
     autologin: gtk::Switch,
     blanking: gtk::Switch,
+    no_overview: gtk::Switch,
     keyring: Fix,
     visuals: Fix,
     debloat: Fix,
@@ -213,6 +215,7 @@ impl Page for SystemView {
                 touch: desktop::get_touch_settings(),
                 perf: performance::get_status(),
                 minimal: (desktop::is_minimal_desktop_enabled(), desktop::minimal_desktop_needs_relogin()),
+                no_overview: desktop::is_no_overview_enabled(),
                 keyboard: (desktop::is_suit_keyboard_enabled(), desktop::suit_keyboard_needs_relogin(), desktop::get_osk_settings()),
                 fast_boot: (boot::get_boot_tweak_counts(), boot::get_last_boot_time()),
                 hw_overlay: (desktop::is_hw_overlay_enabled(), desktop::get_hw_overlay_config()),
@@ -289,7 +292,7 @@ impl SystemView {
         stage.add_css_class("ks-stage");
         stage.add_css_class("hero");
         stage.set_margin_top(4);
-        let ring_val = Rc::new(Cell::new((0, 8)));
+        let ring_val = Rc::new(Cell::new((0, 9)));
         let ring = progress_ring(132, ring_val.clone());
         ring.set_margin_start(24);
         stage.append(&ring);
@@ -320,6 +323,8 @@ impl SystemView {
         grid_add(&ge, &al.root);
         let (bl, blanking) = switch_tile("video-display-symbolic", "Display Always On", "Keep screen lit continuously.");
         grid_add(&ge, &bl.root);
+        let (nt, no_overview) = switch_tile("go-home-symbolic", "Desktop at Login", "Skip the Activities overview after login.");
+        grid_add(&ge, &nt.root);
         let keyring = Fix::new("dialog-password-symbolic", "Keyring Password");
         grid_add(&ge, &keyring.tile.root);
         let visuals = Fix::new("weather-clear-night-symbolic", "Appearance and Theme");
@@ -411,6 +416,7 @@ impl SystemView {
             power,
             autologin,
             blanking,
+            no_overview,
             keyring,
             visuals,
             debloat,
@@ -452,6 +458,15 @@ impl SystemView {
                 return;
             }
             power_toggle(&m, r.is_active(), false);
+        });
+        let m = me.clone();
+        me.no_overview.connect_active_notify(move |r| {
+            if m.updating.get() {
+                return;
+            }
+            let (_, msg) = desktop::set_no_overview(r.is_active());
+            m.win.show_toast(&msg);
+            m.clone().refresh();
         });
         let m = me.clone();
         me.power.btn.connect_clicked(move |b| m.run_and_refresh(b, power::apply_performance_profile));
@@ -587,6 +602,7 @@ impl SystemView {
             (s.profile_ok, "Power Profile"),
             (s.autologin_ok, "Automatic Login"),
             (s.power_ok, "Display Always On"),
+            (d.no_overview, "Desktop at Login"),
             (d.keyring_blank, "Keyring Password"),
             (d.visuals_ok, "Appearance and Theme"),
             (d.bloat.is_empty(), "Remove Unused Apps"),
@@ -613,6 +629,7 @@ impl SystemView {
         );
         self.autologin.set_active(s.autologin_ok);
         self.blanking.set_active(s.power_ok);
+        self.no_overview.set_active(d.no_overview);
         self.keyring_blank.set(d.keyring_blank);
         self.keyring.set(
             d.keyring_blank,
@@ -687,7 +704,7 @@ impl SystemView {
     fn on_apply_all(self: &Rc<Self>) {
         let d = alert(
             &tr("Use Touchscreen Tweaks?"),
-            &tr("Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?"),
+            &tr("Apply All will configure maximum performance, automatic login, display always-on, desktop at login, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?"),
             &[("cancel", &tr("Cancel")), ("no", &tr("No, Standard Display")), ("yes", &tr("Yes, Touchscreen"))],
             Some("yes"),
             None,

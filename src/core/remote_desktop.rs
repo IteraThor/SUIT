@@ -1,6 +1,6 @@
 //! Configure GNOME Remote Desktop (RDP sharing and remote control).
 use super::i18n::{tr, trf};
-use super::util::{has_cmd, home, hostname, run, spawn};
+use super::util::{has_cmd, home, hostname, run};
 use regex::RegexBuilder;
 use std::path::{Path, PathBuf};
 
@@ -24,9 +24,6 @@ pub struct RemoteDesktopStatus {
     pub remote_control: bool,
     pub username: String,
     pub password: String,
-    pub port: String,
-    pub hostname: String,
-    pub ip: String,
 }
 
 fn systemctl(args: &[&str]) -> super::util::Output {
@@ -110,10 +107,6 @@ pub fn get_remote_desktop_status() -> RemoteDesktopStatus {
     };
     let mut username = cap(r"Username:\s*(.+)");
     let mut password = cap(r"Password:\s*(.+)");
-    let mut port = cap(r"Port:\s*(\d+)");
-    if port.is_empty() {
-        port = "3389".into();
-    }
     for v in [&mut username, &mut password] {
         if matches!(v.to_lowercase().as_str(), "(null)" | "null") {
             v.clear();
@@ -124,9 +117,6 @@ pub fn get_remote_desktop_status() -> RemoteDesktopStatus {
         remote_control: !view_only,
         username,
         password,
-        port,
-        hostname: hostname(),
-        ip: get_local_ip(),
     }
 }
 
@@ -193,6 +183,23 @@ pub fn set_remote_control(enabled: bool) -> (bool, String) {
     }
 }
 
-pub fn open_gnome_sharing_settings() -> bool {
-    spawn(&["gnome-control-center", "system", "remote-desktop"]) || spawn(&["gnome-control-center", "sharing"])
+/// Secure Shell: the sshd service is enabled and running.
+pub fn is_ssh_enabled() -> bool {
+    run(&["systemctl", "is-enabled", "sshd"], Some(10)).stdout.trim() == "enabled" && run(&["systemctl", "is-active", "sshd"], Some(10)).stdout.trim() == "active"
+}
+
+/// Turn the Secure Shell server on (installing it when missing) or off.
+pub fn set_ssh(enabled: bool) -> (bool, String) {
+    if enabled && run(&["rpm", "-q", "openssh-server"], Some(10)).code != 0 {
+        let r = run(&["sudo", "-n", "dnf", "install", "-y", "openssh-server"], Some(600));
+        if r.code != 0 {
+            return (false, trf("Failed installing Secure Shell: {error}", &[("error", &r.stderr.trim())]));
+        }
+    }
+    let r = run(&["sudo", "-n", "systemctl", if enabled { "enable" } else { "disable" }, "--now", "sshd"], Some(30));
+    if r.code != 0 {
+        log::error!("Failed switching sshd: {}", r.stderr);
+        return (false, trf("Failed changing Secure Shell: {error}", &[("error", &r.stderr.trim())]));
+    }
+    (true, if enabled { "Secure Shell turned on." } else { "Secure Shell turned off." }.into())
 }

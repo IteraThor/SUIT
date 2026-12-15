@@ -1557,7 +1557,6 @@
  "Performance tweaks on.": "Leistungs-Optimierungen an.",
  "Performance tweaks off. Restart the browser once to undo the window size.": "Leistungs-Optimierungen aus. Den Browser einmal neu starten, um die Fenstergröße zurückzusetzen.",
  "Performance tweaks off.": "Leistungs-Optimierungen aus.",
- "Apply All will configure maximum performance, automatic login, display always-on, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?": "„Alles anwenden“ richtet maximale Leistung, automatische Anmeldung, dauerhaft eingeschalteten Bildschirm, entsperrten Schlüsselbund und dunkles Design ein, entfernt unbenutzte vorinstallierte Apps und installiert Chromium und die Videotreiber von RPM Fusion.\n\nNutzt du an diesem System einen Touchscreen?",
  "RPM Fusion Drivers": "RPM-Fusion-Treiber",
  "Not needed for this graphics chip.": "Für diesen Grafikchip nicht nötig.",
  "Installed: the GPU decodes H.264 and HEVC video.": "Installiert: Die Grafik dekodiert H.264- und HEVC-Videos.",
@@ -1608,5 +1607,18 @@
  "Firewall, port and WiFi are set up for TVs and phones.": "Firewall, Port und WLAN sind für Fernseher und Handys eingerichtet.",
  "Setting up...": "Richte ein …",
  "AutoGlow is ready for TV screens.": "AutoGlow ist bereit für TV-Bildschirme.",
- "Some settings could not be set. Try Repair in the ⋮ menu.": "Einige Einstellungen ließen sich nicht setzen. Versuche „Reparieren“ im ⋮-Menü."
+ "Some settings could not be set. Try Repair in the ⋮ menu.": "Einige Einstellungen ließen sich nicht setzen. Versuche „Reparieren“ im ⋮-Menü.",
+ "Apply All will configure maximum performance, automatic login, display always-on, desktop at login, keyring unlock, dark theme, remove unused default apps, and install Chromium and the RPM Fusion video drivers.\n\nWill you be using a touchscreen display on this system?": "„Alles anwenden“ richtet maximale Leistung, automatische Anmeldung, dauerhaft eingeschalteten Bildschirm, Desktop nach der Anmeldung, entsperrten Schlüsselbund und dunkles Design ein, entfernt unbenutzte vorinstallierte Apps und installiert Chromium und die Videotreiber von RPM Fusion.\n\nNutzt du an diesem System einen Touchscreen?",
+ "Desktop at Login": "Desktop nach der Anmeldung",
+ "Skip the Activities overview after login.": "Nach der Anmeldung ohne Aktivitäten-Übersicht starten.",
+ "Skipping the Activities overview after login": "Überspringe die Aktivitäten-Übersicht nach der Anmeldung",
+ "GNOME will open the Activities overview after login again.": "GNOME öffnet nach der Anmeldung wieder die Aktivitäten-Übersicht.",
+ "Desktop at login failed to start. Check the GNOME Shell log.": "Desktop nach der Anmeldung konnte nicht starten. Prüfe das GNOME-Shell-Protokoll.",
+ "The desktop shows after the next login, without the Activities overview.": "Ab der nächsten Anmeldung erscheint direkt der Desktop, ohne Aktivitäten-Übersicht.",
+ "Secure Shell": "Secure Shell",
+ "Allow logging in to this PC from a terminal on another device (SSH).": "Anmeldung an diesem PC über ein Terminal auf einem anderen Gerät erlauben (SSH).",
+ "Secure Shell turned on.": "Secure Shell eingeschaltet.",
+ "Secure Shell turned off.": "Secure Shell ausgeschaltet.",
+ "Failed installing Secure Shell: {error}": "Secure Shell konnte nicht installiert werden: {error}",
+ "Failed changing Secure Shell: {error}": "Secure Shell konnte nicht geändert werden: {error}"
 }
