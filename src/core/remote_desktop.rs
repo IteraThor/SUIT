@@ -130,8 +130,32 @@ pub fn get_remote_desktop_status() -> RemoteDesktopStatus {
     }
 }
 
+/// `grdctl rdp enable` does not make a TLS certificate (only GNOME Settings does), and without one the RDP
+/// server never listens. Create a self-signed one where GNOME Settings would, unless a working one is set.
+fn ensure_tls_cert() -> bool {
+    let status = run(&["grdctl", "status"], Some(10));
+    let rdp = status.stdout.split_once("RDP:").map(|(_, a)| a.split_once("VNC:").map_or(a, |(r, _)| r)).unwrap_or("");
+    let set_path = |key: &str| rdp.lines().find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_string())).unwrap_or_default();
+    let (cert, key) = (set_path("TLS certificate:"), set_path("TLS key:"));
+    if !cert.is_empty() && cert != "(null)" && Path::new(&cert).exists() && Path::new(&key).exists() && !status.stderr.contains("certificate is invalid") {
+        return false;
+    }
+    let dir = home().join(".local/share/gnome-remote-desktop/certificates");
+    let _ = std::fs::create_dir_all(&dir);
+    let (crt, key) = (dir.join("rdp-tls.crt"), dir.join("rdp-tls.key"));
+    let (crt, key) = (crt.to_string_lossy(), key.to_string_lossy());
+    let subj = format!("/CN={}", hostname());
+    run(&["openssl", "req", "-new", "-newkey", "rsa:4096", "-days", "3650", "-nodes", "-x509", "-subj", &subj, "-keyout", &key, "-out", &crt], Some(60));
+    run(&["chmod", "600", &key], Some(5));
+    run(&["grdctl", "rdp", "set-tls-key", &key], Some(20));
+    run(&["grdctl", "rdp", "set-tls-cert", &crt], Some(20));
+    log::info!("Created RDP TLS certificate {}", crt);
+    true
+}
+
 pub fn set_desktop_sharing(enabled: bool) -> (bool, String) {
     if enabled {
+        let new_cert = ensure_tls_cert();
         run(&["grdctl", "rdp", "enable"], Some(20));
         // Ensure credentials exist so connections don't fail immediately
         let st = get_remote_desktop_status();
@@ -139,6 +163,9 @@ pub fn set_desktop_sharing(enabled: bool) -> (bool, String) {
             run(&["grdctl", "rdp", "set-credentials", "autodarts", "autodarts"], Some(20));
         }
         run(&["systemctl", "--user", "enable", "--now", "gnome-remote-desktop"], Some(30));
+        if new_cert {
+            run(&["systemctl", "--user", "restart", "gnome-remote-desktop"], Some(30));
+        }
         ensure_secret_service_order();
         log::info!("Desktop sharing enabled successfully");
         (true, "Desktop sharing enabled.".into())
