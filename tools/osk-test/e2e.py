@@ -1880,6 +1880,8 @@ UI_INDEX = (f"(() => {{ const g = Main.layoutManager.keyboardBox.get_parent(); "
 
 def tech_cleanup(o):
     o.s.eval(f'{ISM}.inputSources[0].activate(true); 1')
+    # technician mode is saved now: the next suite's session starts without it
+    o.s.eval(f'(() => {{ const e = {EXT}; e._store.tech = false; e._writeStore(); return 1; }})()')
     reset_settings(o)
 
 
@@ -1995,13 +1997,20 @@ def tech_typing(o):
     pc(o, 'LEFTSHIFT')
     pc(o, 'Z')
     expect(o.text() == 'dxcbQZZz', f'shift lock: {o.text()!r}')
-    # A held key repeats like a physical one
+    # A held character key types once (no eeeeee when a lift gets lost); a held editing key repeats
     o.clear_probe()
     k = pc_key(o, 'B')
     o.s.tap(round(k['cx']), round(k['cy']), 1300)
-    n = len(o.text() or '')
-    expect(n >= 8 and set(o.text()) == {'b'}, f'held key typed {o.text()!r}')
+    expect(o.text() == 'b', f'held character key typed {o.text()!r}')
+    for c in 'cdefghij':
+        pc(o, c.upper())
+    pc(o, 'LEFT', hold=1300)
+    pc(o, 'X')
+    expect(o.text() == 'xbcdefghij', f'held arrow did not repeat to the start: {o.text()!r}')
+    n = len(o.text())
     # Backspace, Del
+    pc(o, 'FN')
+    pc(o, 'RIGHT')  # End
     pc(o, 'BACKSPACE')
     expect(len(o.text()) == n - 1, 'backspace')
     pc(o, 'FN')
@@ -2170,7 +2179,56 @@ def tech_ends_when_locked(o):
     focus_probe(o)
     o.tap_field('text')
     expect(wait_for(o.shown, 1.5), 'not shown after unlocking')
-    expect(not o.info()['tech'], 'technician mode back after unlocking')
+    expect(o.info()['tech'], 'technician mode not back after unlocking')
+
+
+DROP_LIFT = ('(() => { globalThis.__oskDrop = 1; if (!globalThis.__oskDropId) globalThis.__oskDropId = '
+             'global.stage.connect("captured-event", (st, e) => { if (globalThis.__oskDrop > 0 && '
+             'e.type() === Clutter.EventType.TOUCH_END) { globalThis.__oskDrop--; return Clutter.EVENT_STOP; } '
+             'return Clutter.EVENT_PROPAGATE; }); return 1; })()')
+
+
+@tech.test
+def tech_lost_lift_releases_the_key(o):
+    """A touchscreen that drops a lift (seen as eeeeeee): the key goes up anyway, it does not repeat."""
+    tech_field(o)
+    o.s.eval(DROP_LIFT)
+    pc(o, 'E', hold=80)
+    time.sleep(1.2)  # well past the repeat delay: a stuck key would have typed eeee by now
+    expect(o.s.eval(HELD) == [], f'key codes still held: {o.s.eval(HELD)}')
+    expect(o.text() == 'e', f'lost lift typed {o.text()!r}')
+    # the next touch on that slot finishes the lost one
+    pc(o, 'F')
+    expect(o.text() == 'ef', f'next tap typed {o.text()!r}')
+    expect(o.s.eval(f'{SUIT}._trackers.size') == 0, 'touches still tracked')
+    # editing keys still repeat while held
+    pc(o, 'BACKSPACE', hold=1200)
+    expect(o.text() == '', f'held Backspace left {o.text()!r}')
+    expect(o.s.eval(HELD) == [], f'key codes still held: {o.s.eval(HELD)}')
+
+
+@tech.test
+def tech_kept_after_restart(o):
+    """Saved: technician mode is back after a reboot (the extension enabled anew), and stays off once off."""
+    tech_field(o)
+    o.s.tap(*tech_button(o))
+    expect(wait_for(lambda: not o.info()['tech'], 1.0), 'technician mode did not go off')
+    o.s.tap(*tech_button(o))
+    expect(wait_for(lambda: o.info()['tech'], 1.0), 'technician mode did not come on')
+    o.s.eval(f'{EXT}._writeStore(); 1')
+    expect(json.load(open(STORE)).get('tech') is True, 'technician mode not saved')
+    o.s.eval('Main.extensionManager.disableExtension("osk@suit"); 1')
+    o.s.eval('Main.extensionManager.enableExtension("osk@suit"); 1')
+    focus_probe(o)
+    o.tap_field('text')
+    expect(wait_for(o.shown, 1.5), 'not shown after the restart')
+    expect(wait_for(lambda: o.info()['tech'], 1.0), 'technician mode lost by the restart')
+    o.s.tap(*tech_button(o))
+    expect(wait_for(lambda: not o.info()['tech'], 1.0), 'technician mode did not go off')
+    o.s.eval(f'{EXT}._writeStore(); 1')
+    o.s.eval('Main.extensionManager.disableExtension("osk@suit"); 1')
+    o.s.eval('Main.extensionManager.enableExtension("osk@suit"); 1')
+    expect(o.s.eval(f'{EXT}._tech') is False, 'technician mode back after it was switched off')
 
 
 @tech.test

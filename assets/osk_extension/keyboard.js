@@ -466,8 +466,8 @@ export class SuitKeyboard {
 
     // ---- technician mode ---------------------------------------------------------------------
     // A PC keyboard that sends real key codes (pc.js), switched on with the toolbar key while
-    // docked. It stays on until switched off, the screen locks or the next login (so a kiosk
-    // does not keep it), and open until the hide key: a technician works without a text field too.
+    // docked. It stays on until switched off (saved: also after a reboot; off only while the
+    // screen is locked), and open until the hide key: a technician works without a text field too.
     _techActive() {
         return this._cfg.technician && !!this._ctx.tech && !this._floating;
     }
@@ -1489,8 +1489,11 @@ export class SuitKeyboard {
     }
 
     // A finger on a PC key. Modifiers only change state; any other key goes down at once with
-    // the modifiers that are on (pressed first) and stays down until the finger lifts, so it
-    // repeats like a physical key.
+    // the modifiers that are on (pressed first) and comes up when the finger lifts. Character
+    // keys come up after a short while at the latest: the app repeats a held key on its own,
+    // so a lift that never arrived (cheap touchscreens drop one now and then) typed eeeeeee.
+    // Editing keys (arrows, Backspace, Delete...) stay down while the finger does, so they
+    // repeat like physical ones.
     _pcDown(tr, key) {
         const s = key.spec;
         if (s.mod) {
@@ -1502,7 +1505,10 @@ export class SuitKeyboard {
         const st = this._pcLabelState();
         const active = this._pcPressMods(tr);
         tr.pcCode = Pc.codeFor(s, st);
-        this._emitter.pressCode(tr.pcCode);
+        if (s.legend)
+            this._emitter.tapCode(tr.pcCode);
+        else
+            this._emitter.pressCode(tr.pcCode);
         // The character it types (not for shortcuts)
         if (s.legend && !active.some(id => ['ctrl', 'alt', 'alt2', 'super'].includes(id)))
             this._showPreview(key, Pc.labelsFor(s, st).label);
@@ -1615,6 +1621,12 @@ export class SuitKeyboard {
 
         const [sx, sy] = event.get_coords();
         if (phase === 'down') {
+            // A touch whose lift never came (dropped by the touchscreen, or delivered elsewhere)
+            // still holds this slot: it lifted, so let go of it before the new one starts.
+            // Else a technician key would stay down and repeat (eeeeee) until the next tap.
+            const old = this._trackers.get(id);
+            if (old)
+                this._lostUp(old);
             // Toolbar buttons handle their own taps
             const target = global.stage.get_event_actor(event);
             for (let a = target; a && a !== widget; a = a.get_parent()) {
@@ -1938,6 +1950,17 @@ export class SuitKeyboard {
         this._trackers.delete(tr.id);
         if (![...this._trackers.values()].some(t => t.kind === 'key' && t.key?.spec.type === 'char' && !t.done))
             this._hidePreview();
+    }
+
+    // A finger (or button) that went up without telling us
+    _lostUp(tr) {
+        if (this._trackers.get(tr.id) !== tr)
+            return;
+        if (tr.kind === 'key')
+            this._keyEvent(tr, 'up', 0, 0);
+        else
+            this._dragEvent(tr, 'up', tr.sx, tr.sy);
+        this._trackers.delete(tr.id);
     }
 
     _cancelAllTrackers() {

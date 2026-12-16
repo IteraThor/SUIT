@@ -16,6 +16,8 @@ import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const KEY_SETTLE_MS = 30;   // text after a key event waits this long (the key goes first)
+const TAP_MAX_MS = 200;     // a character key is up after this at the latest: apps start
+                            // repeating a held key after ~250-600 ms
 
 export class Emitter {
     constructor() {
@@ -26,6 +28,7 @@ export class Emitter {
         this._queue = [];         // text, deletions and keys waiting for the round before them
         this._roundId = 0;        // a round of text or deletion is under way
         this._keyId = 0;          // a key event is on its way
+        this._tapIds = new Map(); // code -> timeout of a tapped key's release
     }
 
     // Runs fn now or after what waits. kind 'im': text or a deletion, which waits for the
@@ -80,6 +83,9 @@ export class Emitter {
         }
         this._roundId = this._keyId = 0;
         this._queue = [];
+        for (const id of this._tapIds.values())
+            GLib.source_remove(id);
+        this._tapIds.clear();
         for (const keyval of this._held)
             this._notify(keyval, false);
         this._held.clear();
@@ -102,7 +108,24 @@ export class Emitter {
         this._device?.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.PRESSED);
     }
 
+    // Down now, up when the finger lifts (releaseCode) or after TAP_MAX_MS, whatever comes
+    // first: a lost lift never leaves it down to repeat
+    tapCode(code) {
+        this.releaseCode(code);
+        this.pressCode(code);
+        this._tapIds.set(code, GLib.timeout_add(GLib.PRIORITY_DEFAULT, TAP_MAX_MS, () => {
+            this._tapIds.delete(code);
+            this.releaseCode(code);
+            return GLib.SOURCE_REMOVE;
+        }));
+    }
+
     releaseCode(code) {
+        const tap = this._tapIds.get(code);
+        if (tap) {
+            GLib.source_remove(tap);
+            this._tapIds.delete(code);
+        }
         if (!this._heldCodes.delete(code))
             return;
         this._device?.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.RELEASED);

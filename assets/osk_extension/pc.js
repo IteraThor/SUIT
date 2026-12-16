@@ -2,8 +2,9 @@
 // Pure JavaScript (no GNOME imports) so it runs in the unit tests under plain gjs.
 //
 // Every key sends its real key code (Linux input event codes), like a USB keyboard: the
-// system keyboard layout turns it into text, shortcuts and dead keys work, and a held key
-// repeats. The legends follow the system layout (US or German); other layouts get the US
+// system keyboard layout turns it into text, shortcuts and dead keys work, and a held
+// editing key (arrows, Backspace...) repeats; character keys are tapped, so they never
+// stick. The legends follow the system layout (US or German); other layouts get the US
 // legends. Modifiers are sticky (vboard style): tap Ctrl, then C. Double-tap locks one,
 // a finger held on one works too. Fn turns ← and → into Home and End and Del into Ins.
 

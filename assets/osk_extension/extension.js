@@ -52,8 +52,9 @@ export default class SuitOskExtension extends Extension {
     enable() {
         this._config = Settings.normalize(readJson(CONFIG_PATH));
         this._store = readJson(STORE_PATH) ?? {};
-        // Technician mode: kept here (keyboards come and go), never saved, off when the screen locks
-        this._tech = false;
+        // Technician mode: kept here (keyboards come and go) and saved, so it comes back after a
+        // reboot; off on the lock screen, back after unlocking
+        this._tech = !!this._store.tech;
         this._locked = false;    // the lock key: stays open until the hide key (never saved)
         this._keyboards = new Set();
         this._lastTouch = null;
@@ -108,6 +109,7 @@ export default class SuitOskExtension extends Extension {
         // On the lock screen: ours, or GNOME's own keyboard (lock_screen off)
         this._modeId = Main.sessionMode.connect('updated', () => {
             this._endTechOnLock();
+            this._restoreTechOnUnlock();
             this._syncPatched();
         });
         this._patched = false;
@@ -163,7 +165,8 @@ export default class SuitOskExtension extends Extension {
         this._rebuild();
     }
 
-    // Technician mode ends when the screen locks: whoever comes next gets the normal keyboard
+    // Technician mode ends when the screen locks: the lock screen gets the normal keyboard. It
+    // stays saved, so it comes back after unlocking.
     _endTechOnLock() {
         if (!Main.sessionMode.isLocked)
             return;
@@ -172,8 +175,18 @@ export default class SuitOskExtension extends Extension {
         if (!this._tech)
             return;
         this._tech = false;
+        this._techBeforeLock = true;
         for (const kb of this._keyboards)
             kb.endTech();
+    }
+
+    _restoreTechOnUnlock() {
+        if (Main.sessionMode.isLocked || !this._techBeforeLock)
+            return;
+        this._techBeforeLock = false;
+        this._tech = true;
+        for (const kb of this._keyboards)
+            kb.configChanged();
     }
 
     _syncGesture() {
@@ -323,6 +336,10 @@ export default class SuitOskExtension extends Extension {
             },
             set tech(on) {
                 ext._tech = on;
+                if (!!ext._store.tech !== on) {
+                    ext._store.tech = on;
+                    ext._saveStore();
+                }
             },
             get locked() {
                 return ext._locked;
