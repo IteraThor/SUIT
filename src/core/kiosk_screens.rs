@@ -714,11 +714,23 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Give the screen profile `to` the login of the sign-in profile `from`: its whole `Default` profile and
-/// `Local State`, once per sign-in (the sign-in's cookies changed since the last copy). True when copied.
+/// What of the sign-in profile is handed to the screens: the login (cookies), the settings and the extensions
+/// added in it (their folder changes when one comes or goes).
+const SIGNIN_MARKS: [&str; 4] = ["Default/Cookies", "Default/Preferences", "Default/Secure Preferences", "Default/Extensions"];
+
+/// Give the screen profile `to` the login and extensions of the sign-in profile `from`: its whole `Default`
+/// profile and `Local State`, once per sign-in (one of SIGNIN_MARKS changed since the last copy). True when copied.
 pub fn copy_login(from: &Path, to: &Path) -> bool {
-    let Ok(t) = std::fs::metadata(from.join("Default/Cookies")).and_then(|m| m.modified()) else { return false };
-    let mark = t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos().to_string()).unwrap_or_default();
+    if !from.join("Default/Cookies").exists() && !from.join("Default/Extensions").exists() {
+        return false;
+    }
+    let mark = SIGNIN_MARKS
+        .iter()
+        .map(|p| {
+            std::fs::metadata(from.join(p)).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let stamp = to.join(".signin");
     if std::fs::read_to_string(&stamp).is_ok_and(|s| s.trim() == mark) {
         return false;
@@ -746,10 +758,6 @@ pub fn signin_open() -> bool {
 /// wait until it is closed, then restart the kiosk screens with that login.
 pub fn sign_in() -> Result<(), String> {
     let cfg = load();
-    let dir = signin_dir();
-    if !signin_open() {
-        seed_profile(&dir);
-    }
     let mut pages: Vec<String> = vec![];
     for url in cfg.scenes.iter().flat_map(|sc| sc.pages.values()) {
         if !pages.contains(url) {
@@ -758,6 +766,22 @@ pub fn sign_in() -> Result<(), String> {
     }
     if pages.is_empty() {
         pages.push(DEFAULT_URL.into());
+    }
+    open_signin(pages)
+}
+
+/// `suit kiosk-screens extensions`: the kiosk browsers have no toolbar, so extensions are added in the sign-in
+/// browser (Chrome Web Store, or "Load unpacked" on the extensions page); once it is closed every kiosk screen
+/// restarts with them.
+pub fn add_extensions() -> Result<(), String> {
+    open_signin(vec!["chrome://extensions/".into(), "https://chromewebstore.google.com/category/extensions".into()])
+}
+
+/// Open `pages` in the sign-in browser, wait until it is closed, then restart the kiosk screens with its profile.
+fn open_signin(pages: Vec<String>) -> Result<(), String> {
+    let dir = signin_dir();
+    if !signin_open() {
+        seed_profile(&dir);
     }
     let mut args: Vec<String> = vec![super::kiosk::resolve_browser(None), "--no-first-run".into(), format!("--user-data-dir={}", dir.display()), "--new-window".into()];
     args.extend(pages);

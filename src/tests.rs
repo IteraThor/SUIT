@@ -603,6 +603,12 @@ fn kiosk_login_copies_once_without_caches() {
     assert!(!to.join("Default/stale").exists());
     // once per sign-in
     assert!(!copy_login(&from, &to));
+    // an extension added in the sign-in browser reaches the screens too
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::create_dir_all(from.join("Default/Extensions/abc")).unwrap();
+    assert!(copy_login(&from, &to));
+    assert!(to.join("Default/Extensions/abc").exists());
+    assert!(!copy_login(&from, &to));
     let _ = std::fs::remove_dir_all(&root);
 }
 

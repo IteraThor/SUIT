@@ -63,6 +63,7 @@ pub struct KioskScreens {
     scenes_box: gtk::Box,
     scenes: gtk::FlowBox,
     btn_signin: gtk::Button,
+    btn_extensions: gtk::Button,
     selected: RefCell<String>,
     data: RefCell<Snap>,
     loading: Cell<bool>,
@@ -103,6 +104,11 @@ impl KioskScreens {
         btn_signin.set_child(Some(&adw::ButtonContent::builder().icon_name("system-users-symbolic").label(tr("Sign in")).build()));
         btn_signin.set_tooltip_text(Some(&tr("Log in once on the main screen. Every kiosk screen uses it.")));
         head.append(&btn_signin);
+        let btn_extensions = gtk::Button::new();
+        btn_extensions.add_css_class("flat");
+        btn_extensions.set_child(Some(&adw::ButtonContent::builder().icon_name("application-x-addon-symbolic").label(tr("Extensions")).build()));
+        btn_extensions.set_tooltip_text(Some(&tr("Add browser extensions once on the main screen. Every kiosk screen gets them.")));
+        head.append(&btn_extensions);
         scenes_box.append(&head);
         let scenes = gtk::FlowBox::new();
         scenes.set_selection_mode(gtk::SelectionMode::None);
@@ -123,6 +129,7 @@ impl KioskScreens {
             scenes_box,
             scenes,
             btn_signin,
+            btn_extensions,
             selected: RefCell::new(String::new()),
             data: RefCell::new(Snap::default()),
             loading: Cell::new(false),
@@ -132,7 +139,13 @@ impl KioskScreens {
         let w = Rc::downgrade(&me);
         me.btn_signin.connect_clicked(move |_| {
             if let Some(m) = w.upgrade() {
-                m.sign_in();
+                m.sign_in(false);
+            }
+        });
+        let w = Rc::downgrade(&me);
+        me.btn_extensions.connect_clicked(move |_| {
+            if let Some(m) = w.upgrade() {
+                m.sign_in(true);
             }
         });
         let m = me.clone();
@@ -210,6 +223,7 @@ impl KioskScreens {
         self.fill_sheet();
         self.scenes_box.set_visible(any_kiosk);
         self.btn_signin.set_sensitive(!self.signing_in.get());
+        self.btn_extensions.set_sensitive(!self.signing_in.get());
         self.fill_scenes();
         self.loading.set(false);
     }
@@ -670,16 +684,22 @@ impl KioskScreens {
         });
     }
 
-    /// The sign-in browser opens on the main screen; once it is closed the kiosk screens restart logged in.
-    fn sign_in(self: &Rc<Self>) {
+    /// The sign-in browser opens on the main screen (on the extension pages for `extensions`); once it is
+    /// closed the kiosk screens restart with its login and extensions.
+    fn sign_in(self: &Rc<Self>, extensions: bool) {
         self.signing_in.set(true);
         self.btn_signin.set_sensitive(false);
-        self.win.show_toast(&tr("Log in in the browser window on the main screen, then close it."));
+        self.btn_extensions.set_sensitive(false);
+        self.win.show_toast(&tr(if extensions {
+            "Add the extensions in the browser window on the main screen, then close it."
+        } else {
+            "Log in in the browser window on the main screen, then close it."
+        }));
         let m = self.clone();
-        run_async(ks::sign_in, move |r| {
+        run_async(if extensions { ks::add_extensions } else { ks::sign_in }, move |r| {
             m.signing_in.set(false);
             match r {
-                Ok(_) => m.win.show_toast(&tr("The kiosk screens restarted with your login.")),
+                Ok(_) => m.win.show_toast(&tr(if extensions { "The kiosk screens restarted with your extensions." } else { "The kiosk screens restarted with your login." })),
                 Err(e) => m.win.show_toast(&e),
             }
             m.refresh();
