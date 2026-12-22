@@ -588,7 +588,8 @@ fn kiosk_login_copies_once_without_caches() {
     let _ = std::fs::remove_dir_all(&root);
     // nothing signed in yet: nothing copied
     assert!(!copy_login(&from, &to));
-    for (p, text) in [("Default/Cookies", "c"), ("Default/Local Storage/leveldb/000003.log", "ls"), ("Default/Cache/Cache_Data/x", "big"), ("Default/Service Worker/CacheStorage/y", "big"), ("Local State", "{}")] {
+    // the service workers stay behind: their registrations would come without the scripts
+    for (p, text) in [("Default/Cookies", "c"), ("Default/Local Storage/leveldb/000003.log", "ls"), ("Default/Cache/Cache_Data/x", "big"), ("Default/Service Worker/Database/CURRENT", "sw"), ("Local State", "{}")] {
         let f = from.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, text).unwrap();
@@ -599,7 +600,7 @@ fn kiosk_login_copies_once_without_caches() {
     assert!(copy_login(&from, &to));
     assert_eq!(std::fs::read_to_string(to.join("Default/Cookies")).unwrap(), "c");
     assert!(to.join("Default/Local Storage/leveldb/000003.log").exists() && to.join("Local State").exists());
-    assert!(!to.join("Default/Cache").exists() && !to.join("Default/Service Worker/CacheStorage").exists());
+    assert!(!to.join("Default/Cache").exists() && !to.join("Default/Service Worker").exists());
     assert!(!to.join("Default/stale").exists());
     // once per sign-in
     assert!(!copy_login(&from, &to));

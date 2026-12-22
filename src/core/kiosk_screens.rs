@@ -695,8 +695,10 @@ fn seed_profile(profile: &Path) {
     }
 }
 
-/// Caches, not worth copying.
-const NO_COPY: [&str; 9] = ["Cache", "Code Cache", "GPUCache", "GrShaderCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "CacheStorage", "ScriptCache"];
+/// Caches, not worth copying, and the service workers: copied, the extensions' registrations (Kiosk Controls,
+/// AutoGlow Bridge) came without their scripts, so the next start ran no extension background at all and every
+/// In-Page Control failed with "Receiving end does not exist". Not copied, Chromium registers them anew.
+const NO_COPY: [&str; 9] = ["Cache", "Code Cache", "GPUCache", "GrShaderCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "CacheStorage", "Service Worker"];
 
 fn copy_tree(from: &Path, to: &Path) {
     let _ = std::fs::create_dir_all(to);
@@ -718,8 +720,9 @@ fn copy_tree(from: &Path, to: &Path) {
 /// added in it (their folder changes when one comes or goes).
 const SIGNIN_MARKS: [&str; 4] = ["Default/Cookies", "Default/Preferences", "Default/Secure Preferences", "Default/Extensions"];
 
-/// Give the screen profile `to` the login and extensions of the sign-in profile `from`: its whole `Default`
-/// profile and `Local State`, once per sign-in (one of SIGNIN_MARKS changed since the last copy). True when copied.
+/// Give the screen profile `to` the login and extensions of the sign-in profile `from`: its `Default` profile
+/// (without NO_COPY) and `Local State`, once per sign-in (one of SIGNIN_MARKS changed since the last copy).
+/// True when copied.
 pub fn copy_login(from: &Path, to: &Path) -> bool {
     if !from.join("Default/Cookies").exists() && !from.join("Default/Extensions").exists() {
         return false;
