@@ -9,6 +9,14 @@
     <div class="title">Send to Kiosk Screen</div>
     <div class="page" id="page"></div>
   </header>
+  <div id="mode" class="choice" hidden>
+    <button data-mode="page">Whole page</button>
+    <button data-mode="video">Video only</button>
+  </div>
+  <div id="sound" class="choice" hidden>
+    <button data-sound="on">With sound</button>
+    <button data-sound="off">Without sound</button>
+  </div>
   <main id="list"><div class="note">Loading…</div></main>
   <footer id="footer"></footer>
   <script src="popup.js"></script>

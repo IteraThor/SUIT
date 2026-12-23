@@ -571,13 +571,63 @@ fn kiosk_scenes() {
     assert_eq!(cfg.scene, FIRST_SCENE);
     assert_eq!(cfg.page("tv3"), DEFAULT_URL);
     // a page sent from a browser shows outside the scenes, until the next scene switch
-    assert!(cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc"));
+    assert!(cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc", None));
     assert_eq!(cfg.page("tv3"), "https://www.youtube.com/watch?v=abc");
     assert_eq!(cfg.scene_page_of("tv3"), DEFAULT_URL);
-    assert!(!cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc"));
-    assert!(!cfg.show_page("nope", "x.com"));
+    assert!(!cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc", None));
+    assert!(!cfg.show_page("nope", "x.com", None));
     assert_eq!(cfg.switch_scene(FIRST_SCENE).unwrap(), vec!["tv3".to_string()]);
     assert_eq!(cfg.page("tv3"), DEFAULT_URL);
+    // with or without sound, whatever the screen is set to, also until the next scene switch
+    assert!(cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc", Some(true)));
+    assert!(cfg.sound("tv3"));
+    assert!(cfg.show_page("tv3", "https://www.youtube.com/watch?v=abc", Some(false)));
+    assert!(!cfg.sound("tv3"));
+    assert!(cfg.show_page("tv3", DEFAULT_URL, Some(true)));
+    assert_eq!(cfg.switch_scene(FIRST_SCENE).unwrap(), vec!["tv3".to_string()]);
+    assert!(!cfg.sound("tv3"));
+    assert!(cfg.show_page("tv3", DEFAULT_URL, Some(true)));
+    assert!(cfg.set_scene_page(FIRST_SCENE, "tv3", DEFAULT_URL));
+    assert!(!cfg.sound("tv3"));
+    // only its video, from where it was in the browser; kept in scenes and suggestions it starts from the beginning
+    let video = "https://www.youtube.com/watch?v=abc#suit-video=754,3600";
+    assert!(cfg.show_page("tv3", video, None));
+    assert_eq!(cfg.page("tv3"), video);
+    assert_eq!(cfg.recent[0], "https://www.youtube.com/watch?v=abc#suit-video");
+    assert!(cfg.add_scene("Video"));
+    assert_eq!(cfg.scenes[1].pages.get("tv3").map(|s| s.as_str()), Some("https://www.youtube.com/watch?v=abc#suit-video"));
+}
+
+#[test]
+fn kiosk_video_pages() {
+    use crate::core::kiosk_screens::{browser_url, normalize_url, page_label, split_video};
+    let yt = "https://www.youtube.com/watch?v=1&t=50s#suit-video";
+    assert_eq!(browser_url(&format!("{}=754,3600", yt)), "https://www.youtube.com/watch?v=1&t=754s#suit-video=754,3600");
+    assert_eq!(browser_url(yt), yt);
+    assert_eq!(browser_url("https://x.com/a#suit-video=5,60"), "https://x.com/a#suit-video=5,60");
+    assert_eq!(split_video("https://x.com/a#t=1#suit-video=5,60"), ("https://x.com/a#t=1", true));
+    assert_eq!(split_video("https://x.com/a#t=1"), ("https://x.com/a#t=1", false));
+    assert_eq!(normalize_url("https://x.com/a#suit-video"), "https://x.com/a#suit-video");
+    assert_eq!(page_label("https://www.youtube.com/watch?v=1#suit-video=5,60"), "youtube.com (video)");
+}
+
+#[test]
+fn kiosk_addon_release() {
+    use crate::core::adblock::chromium_build;
+    let mut r = serde_json::json!({"tag_name": "2026.1223.54", "assets": [
+        {"name": "uBOLite_2026.1223.54.edge.zip", "digest": "sha256:aa", "browser_download_url": "https://x/edge.zip"},
+        {"name": "uBOLite_2026.1223.54.chromium.zip", "digest": "sha256:bb", "browser_download_url": "https://x/chromium.zip"},
+    ]});
+    let build = |version: &str| Some((version.into(), "https://x/chromium.zip".into(), "bb".into()));
+    assert_eq!(chromium_build(&r, ".chromium.zip"), build("2026.1223.54"));
+    assert_eq!(chromium_build(&r, ".firefox.zip"), None);
+    r["tag_name"] = "v1.1.9".into();
+    assert_eq!(chromium_build(&r, ".chromium.zip"), build("1.1.9"));
+    // the version names a folder
+    for tag in ["../x", "v", ""] {
+        r["tag_name"] = tag.into();
+        assert_eq!(chromium_build(&r, ".chromium.zip"), None);
+    }
 }
 
 #[test]

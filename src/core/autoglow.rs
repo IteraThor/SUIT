@@ -1204,7 +1204,7 @@ fn run_installer_from_source(dir: &Path) -> (bool, String) {
 }
 
 /// "0.33.1" -> (0, 33, 1)
-fn version_key(v: &str) -> Vec<u64> {
+pub fn version_key(v: &str) -> Vec<u64> {
     v.trim().trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 

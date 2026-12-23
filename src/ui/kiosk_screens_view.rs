@@ -276,11 +276,12 @@ impl KioskScreens {
             self.sheet.remove(&c);
         }
         let sel = self.selected.borrow().clone();
-        let (main, kiosk, scene, running) = {
+        let (main, kiosk, scene, running, heard) = {
             let d = self.data.borrow();
             let kiosk = d.cfg.screen_on(&sel).cloned();
             let running = kiosk.as_ref().is_some_and(|s| d.running.contains(&s.id));
-            (d.master.as_deref() == Some(sel.as_str()), kiosk, d.cfg.scene.clone(), running)
+            let heard = kiosk.as_ref().is_some_and(|s| d.cfg.sound(&s.id));
+            (d.master.as_deref() == Some(sel.as_str()), kiosk, d.cfg.scene.clone(), running, heard)
         };
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let title = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -313,12 +314,12 @@ impl KioskScreens {
         }
         if let Some(s) = &kiosk {
             let sound = gtk::ToggleButton::new();
-            sound.set_icon_name(if s.sound { "audio-volume-high-symbolic" } else { "audio-volume-muted-symbolic" });
+            sound.set_icon_name(if heard { "audio-volume-high-symbolic" } else { "audio-volume-muted-symbolic" });
             sound.set_tooltip_text(Some(&tr("Sound")));
             sound.set_valign(gtk::Align::Center);
             sound.add_css_class("flat");
             sound.add_css_class("circular");
-            sound.set_active(s.sound);
+            sound.set_active(heard);
             let (w, id) = (Rc::downgrade(self), s.id.clone());
             sound.connect_toggled(move |b| {
                 let Some(m) = w.upgrade() else { return };

@@ -125,6 +125,8 @@ pub struct Config {
     pub scene: String,
     /// Screen id -> the page it shows now.
     pub current: BTreeMap<String, String>,
+    /// Screen id -> sound of the page sent to it, instead of the screen's own setting.
+    pub sent_sound: BTreeMap<String, bool>,
     /// Addresses used before, newest first.
     pub recent: Vec<String>,
     /// Texts the shell extension shows, in SUIT's language.
@@ -177,8 +179,41 @@ pub fn normalize_url(url: &str) -> String {
     format!("{}://{}", if local { "http" } else { "https" }, u)
 }
 
+/// Ends the address of a page that shows only its video, filling the screen: `#suit-video`, or
+/// `#suit-video=754,3600` to go on at second 754 of a video 3600 s long. The browser never gets to see it: SUIT's
+/// extension reads it (kiosk_extension/background.js).
+const VIDEO_MARK: &str = "#suit-video";
+
+/// A page's address without the video mark, and whether it had one.
+pub fn split_video(url: &str) -> (&str, bool) {
+    url.rsplit_once(VIDEO_MARK).map_or((url, false), |(page, _)| (page, true))
+}
+
+/// The address a kiosk browser opens for `page`, still with its mark. YouTube may hang when its video is moved from
+/// outside, but starts where its address says.
+pub fn browser_url(page: &str) -> String {
+    let Some((addr, mark)) = page.rsplit_once(VIDEO_MARK) else { return page.into() };
+    let start: u32 = mark.trim_start_matches('=').split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    match addr.split_once(".youtube.com/watch?") {
+        Some((site, query)) if start > 0 => {
+            let query: Vec<&str> = query.split('#').next().unwrap_or("").split('&').filter(|p| !p.starts_with("t=")).collect();
+            format!("{}.youtube.com/watch?{}&t={}s{}{}", site, query.join("&"), start, VIDEO_MARK, mark)
+        }
+        _ => page.into(),
+    }
+}
+
+/// A page to keep (scenes, addresses used before): its video starts from the beginning.
+fn from_start(url: &str) -> String {
+    let (page, video) = split_video(url);
+    if video { format!("{}{}", page, VIDEO_MARK) } else { url.into() }
+}
+
 /// A short name for a page: Autodarts, AutoGlow, else its host.
 pub fn page_label(url: &str) -> String {
+    if let (page, true) = split_video(url) {
+        return format!("{} (video)", page_label(page));
+    }
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let (path, query) = rest[host.len()..].split_once('?').unwrap_or((&rest[host.len()..], ""));
@@ -219,6 +254,10 @@ impl Config {
     pub fn page(&self, id: &str) -> String {
         self.current.get(id).cloned().unwrap_or_else(|| DEFAULT_URL.into())
     }
+    /// Is screen `id` heard now?
+    pub fn sound(&self, id: &str) -> bool {
+        self.sent_sound.get(id).copied().unwrap_or_else(|| self.screen(id).is_some_and(|s| s.sound))
+    }
     fn active_scene(&self) -> Option<&Scene> {
         self.scenes.iter().find(|s| s.name == self.scene)
     }
@@ -254,19 +293,20 @@ impl Config {
     pub fn remove_screen(&mut self, id: &str) {
         self.screens.retain(|s| s.id != id);
         self.current.remove(id);
+        self.sent_sound.remove(id);
         for sc in &mut self.scenes {
             sc.pages.remove(id);
         }
     }
 
-    /// Show scene `name`: returns the screens whose page changes (None: no such scene).
+    /// Show scene `name`: returns the screens whose page or sound changes (None: no such scene).
     pub fn switch_scene(&mut self, name: &str) -> Option<Vec<String>> {
         let sc = self.scenes.iter().find(|s| s.name == name)?.clone();
         let mut changed = vec![];
         for s in &self.screens {
             let url = Self::scene_page(&sc, &s.id);
-            if self.current.get(&s.id) != Some(&url) {
-                self.current.insert(s.id.clone(), url);
+            let sound = self.sent_sound.remove(&s.id).is_some_and(|on| on != s.sound);
+            if self.current.insert(s.id.clone(), url.clone()) != Some(url) || sound {
                 changed.push(s.id.clone());
             }
         }
@@ -285,24 +325,31 @@ impl Config {
         self.recent.retain(|u| u != &url);
         self.recent.insert(0, url.clone());
         self.recent.truncate(RECENT_MAX);
-        if self.scene != scene || self.current.get(id) == Some(&url) {
+        if self.scene != scene {
             return false;
         }
-        self.current.insert(id.into(), url);
-        true
+        let heard = self.sound(id);
+        self.sent_sound.remove(id);
+        self.current.insert(id.into(), url.clone()) != Some(url) || self.sound(id) != heard
     }
 
-    /// Screen `id` shows `url` now, outside the scenes: the next scene switch (or `restore_page`) brings the
-    /// scene's page back. True when its page changes.
-    pub fn show_page(&mut self, id: &str, url: &str) -> bool {
+    /// Screen `id` shows `url` now, outside the scenes, with or without `sound` (None: as the screen is set): the
+    /// next scene switch brings the scene's page back. True when its page or sound changes.
+    pub fn show_page(&mut self, id: &str, url: &str, sound: Option<bool>) -> bool {
         if self.screen(id).is_none() {
             return false;
         }
         let url = normalize_url(url);
-        self.recent.retain(|u| u != &url);
-        self.recent.insert(0, url.clone());
+        let keep = from_start(&url);
+        self.recent.retain(|u| u != &keep);
+        self.recent.insert(0, keep);
         self.recent.truncate(RECENT_MAX);
-        self.current.insert(id.into(), url.clone()) != Some(url)
+        let heard = self.sound(id);
+        match sound {
+            Some(on) => self.sent_sound.insert(id.into(), on),
+            None => self.sent_sound.remove(id),
+        };
+        self.current.insert(id.into(), url.clone()) != Some(url) || self.sound(id) != heard
     }
 
     /// The page the shown scene has for screen `id`.
@@ -316,7 +363,7 @@ impl Config {
         if name.is_empty() || self.scenes.iter().any(|s| s.name == name) {
             return false;
         }
-        let pages = self.screens.iter().map(|s| (s.id.clone(), self.page(&s.id))).collect();
+        let pages = self.screens.iter().map(|s| (s.id.clone(), from_start(&self.page(&s.id)))).collect();
         self.scenes.push(Scene { name: name.into(), pages });
         if self.active_scene().is_none() {
             self.scene = name.into();
@@ -629,7 +676,6 @@ pub fn set_shown_page(id: &str, url: &str) {
     let _ = write_file(runtime_dir().join(format!("{}.page", id)), url);
 }
 
-/// Start the browser of one screen (its own profile, muted unless sound is on, the screen extension loaded).
 /// The kiosk-screens shell extension is running. Without it a kiosk page would open fullscreen wherever GNOME
 /// puts it, often on the touchscreen, and cover it: then no kiosk page is started at all.
 pub fn guard_active() -> bool {
@@ -646,6 +692,8 @@ fn is_main(connector: &str) -> bool {
     display::get_current_mutter_state(2).as_ref().and_then(master).as_deref() == Some(connector)
 }
 
+/// Start the browser of one screen: its own profile, with SUIT's extension, which mutes the page when the screen has
+/// no sound, and the add-ons.
 pub fn launch(s: &Screen, url: &str) -> bool {
     // the main screen's page is where it belongs anyway; any other screen's page needs the shell extension
     let main = is_main(&s.connector);
@@ -672,15 +720,52 @@ pub fn launch(s: &Screen, url: &str) -> bool {
     // only the main screen's kiosk shows the In-Page Controls (power, exit kiosk), as it is the one you touch;
     // the extension asks `suit kiosk-host`, which reads this
     let _ = write_file(runtime_dir().join(format!("{}.controls", s.id)), if main { "1" } else { "0" });
-    args.push(format!("--load-extension={}", ext.display()));
-    if !s.sound {
-        args.push("--mute-audio".into());
+    let mut exts = ext.display().to_string();
+    for p in addons() {
+        exts += &format!(",{}", p.display());
     }
-    args.push(url.into());
+    args.push(format!("--load-extension={}", exts));
+    // nobody clicks here: a video may start by itself
+    args.push("--autoplay-policy=no-user-gesture-required".into());
+    // nor answers what a site asks for (notifications, location); the main screen can be touched, and Autodarts may
+    // want its camera there
+    args.push(if main { "--disable-notifications" } else { "--deny-permission-prompts" }.into());
+    args.push(split_video(&browser_url(url)).0.into()); // the extension asks for the page with its mark
     set_shown_page(&s.id, url);
     log::info!("Kiosk screen {} ({}): starting {}", s.id, s.connector, url);
     let refs: Vec<&str> = args.iter().map(|a| a.as_str()).collect();
     super::util::spawn(&refs)
+}
+
+/// The ad blocker and the cookie popup add-on to load; with one missing, the first browser this process starts waits
+/// for its download.
+fn addons() -> Vec<PathBuf> {
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    if !super::adblock::complete() {
+        FIRST.call_once(|| {
+            if let Err(e) = super::adblock::update() {
+                log::warn!("Kiosk screens: starting without {}", e);
+            }
+        });
+    }
+    super::adblock::installed()
+}
+
+/// After the start at login: look for newer add-ons, for the next start. The network may take a while to come up;
+/// kiosk screens that had to start without one restart with it.
+pub fn update_addons() {
+    let before = super::adblock::installed().len();
+    for _ in 0..20 {
+        match super::adblock::update() {
+            Ok(()) => break,
+            Err(e) => log::info!("Kiosk screens: {}, trying again", e),
+        }
+        std::thread::sleep(Duration::from_secs(15));
+    }
+    if super::adblock::installed().len() > before {
+        stop_all();
+        start();
+    }
 }
 
 /// A profile ready to start: no stale lock, and when new no translate bar and no "save password?".
@@ -763,8 +848,9 @@ pub fn sign_in() -> Result<(), String> {
     let cfg = load();
     let mut pages: Vec<String> = vec![];
     for url in cfg.scenes.iter().flat_map(|sc| sc.pages.values()) {
-        if !pages.contains(url) {
-            pages.push(url.clone());
+        let url = split_video(url).0.to_string();
+        if !pages.contains(&url) {
+            pages.push(url);
         }
     }
     if pages.is_empty() {
@@ -1039,9 +1125,9 @@ pub fn set_scene_page(scene: &str, id: &str, url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Screen `id` shows `url` now (sent from a browser), until the next scene switch; `None` for `url`: back to
-/// the shown scene's page.
-pub fn send_page(id: &str, url: Option<&str>) -> Result<(), String> {
+/// Screen `id` shows `url` now (sent from a browser), with or without `sound`, until the next scene switch; `None`
+/// for `url`: back to the shown scene's page.
+pub fn send_page(id: &str, url: Option<&str>, sound: Option<bool>) -> Result<(), String> {
     let mut cfg = load();
     if cfg.screen(id).is_none() {
         return Err(format!("{} is not a kiosk screen", id));
@@ -1050,7 +1136,7 @@ pub fn send_page(id: &str, url: Option<&str>) -> Result<(), String> {
         return Err("The kiosk is off: the screens mirror the touchscreen now".into());
     }
     let url = url.map(String::from).unwrap_or_else(|| cfg.scene_page_of(id));
-    if cfg.show_page(id, &url) {
+    if cfg.show_page(id, &url, sound) {
         save(&mut cfg);
         deliver(&cfg, &[id.to_string()]);
         log::info!("Kiosk screen {}: sent {}", id, url);
@@ -1072,17 +1158,23 @@ pub fn set_main(connector: &str, ask_on: Option<&str>) -> Result<(), String> {
     display::set_primary(connector, ask_on)
 }
 
-/// Sound is a start flag: the browser restarts.
+/// Screen `id` with or without sound, from now on.
 pub fn set_sound(id: &str, on: bool) {
     let mut cfg = load();
     let Some(s) = cfg.screens.iter_mut().find(|s| s.id == id) else { return };
-    if s.sound == on {
-        return;
-    }
     s.sound = on;
+    cfg.sent_sound.remove(id);
     save(&mut cfg);
-    stop(id);
-    start();
+    deliver(&cfg, &[id.to_string()]);
+}
+
+/// Screen `id` is heard or not, until the next scene switch.
+pub fn hear(id: &str, on: bool) {
+    let mut cfg = load();
+    if cfg.screen(id).is_some() && cfg.sound(id) != on {
+        cfg.sent_sound.insert(id.into(), on);
+        save(&mut cfg); // its host sees the change
+    }
 }
 
 pub fn edit_scenes(f: impl FnOnce(&mut Config) -> bool) -> bool {

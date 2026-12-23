@@ -182,7 +182,7 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
                     (true, false) => "running (no page switch extension, switching restarts it)",
                     _ => "not running",
                 };
-                println!("Screen: {} {} \"{}\" sound={} {} shows={}", s.connector, s.id, s.name, s.sound, state, cfg.page(&s.id));
+                println!("Screen: {} {} \"{}\" sound={} {} shows={}", s.connector, s.id, s.name, cfg.sound(&s.id), state, cfg.page(&s.id));
             }
             for sc in &cfg.scenes {
                 println!("Scene: {}{}", sc.name, if sc.name == cfg.scene { " (current)" } else { "" });
@@ -201,6 +201,9 @@ fn kiosk_screens_cli(args: &[String]) -> i32 {
                 eprintln!("Not started: GNOME Shell has not loaded kiosk-screens@suit yet (log out and in once)");
             }
             println!("Started {} kiosk screen(s)", n);
+            if n > 0 {
+                ks::update_addons();
+            }
             0
         }
         ["stop"] => {

@@ -264,6 +264,13 @@ impl Win {
                 update::ensure_shell_extensions_installed();
                 crate::core::kiosk::sync_extension_files();
                 crate::core::kiosk::ensure_lock_cleanup();
+                if !crate::core::kiosk_screens::load().screens.is_empty() {
+                    std::thread::spawn(|| {
+                        if let Err(e) = crate::core::adblock::update() {
+                            log::warn!("Kiosk screens, not updated: {}", e);
+                        }
+                    });
+                }
                 upgrade::startup_check()
             },
             move |r| w.on_upgrade_check(Rc::new(r)),

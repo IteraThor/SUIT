@@ -27,6 +27,7 @@ pub mod light;
 pub mod keyring;
 pub mod boot;
 pub mod waydroid;
+pub mod adblock;
 pub mod autoglow;
 pub mod system;
 pub mod update;
