@@ -639,7 +639,7 @@ impl SystemView {
         self.visuals.set(
             d.visuals_ok,
             &tr(if d.visuals_ok { "Dark theme and clean desktop active." } else { "Dark theme and wallpaper need setup." }),
-            &tr("Apply Theme"),
+            &tr("Apply"),
         );
         if d.bloat.is_empty() {
             self.debloat.set(true, &tr("No unused apps detected."), "");

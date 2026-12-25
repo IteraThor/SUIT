@@ -269,7 +269,10 @@ pub fn clear_rows(g: &adw::PreferencesGroup, rows: &mut Vec<gtk::Widget>) {
 /// Warning card with an icon and wrapped text.
 pub fn warning_card(text: &str, compact: bool) -> (gtk::Box, gtk::Label) {
     let b = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    b.add_css_class(if compact { "warning-card-compact" } else { "warning-card" });
+    b.add_css_class("warning-card");
+    if compact {
+        b.add_css_class("warning-card-compact");
+    }
     let img = gtk::Image::from_icon_name("dialog-warning-symbolic");
     img.set_valign(gtk::Align::Start);
     b.append(&img);
@@ -435,7 +438,9 @@ pub fn tile(icon: &str, title: &str) -> Tile {
     texts.set_hexpand(true);
     let title = label(title, "heading");
     title.set_xalign(0.0);
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    // long titles (German, big text) wrap instead of being cut off
+    title.set_wrap(true);
+    title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     // a small natural width, so a tile_grid fits two per line; the labels still use all the room they get
     title.set_max_width_chars(10);
     title.set_hexpand(true);

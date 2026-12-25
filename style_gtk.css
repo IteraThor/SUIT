@@ -1,5 +1,6 @@
 /* SUIT for Fedora - Touchscreen Optimization Stylesheet
-   Tailored for 16-inch displays at 1920x1200 / 1200x1920 (~141 DPI) */
+   Tailored for 16-inch displays at 1920x1200 / 1200x1920 (~141 DPI)
+   Font sizes are in pt, never px: GTK scales pt with the Text Size setting, px stay fixed. 0.75pt = 1px at 100%. */
 
 /* Touch-friendly compact row heights for effortless tapping */
 list.boxed-list > row {
@@ -22,14 +23,14 @@ list.boxed-list > row {
 }
 
 .secondary-btn,
-.secondary-btn-destructive { min-height: 40px; font-size: 14px; }
+.secondary-btn-destructive { min-height: 40px; font-size: 10.5pt; }
 
-.touch-btn { min-height: 44px; font-size: 14px; padding-left: 16px; padding-right: 16px; }
+.touch-btn { min-height: 44px; font-size: 10.5pt; padding-left: 16px; padding-right: 16px; }
 
 button.compact-btn,
-.compact-btn { min-height: 36px; font-size: 13px; padding-left: 12px; padding-right: 12px; }
+.compact-btn { min-height: 36px; font-size: 9.75pt; padding-left: 12px; padding-right: 12px; }
 
-.angle-touch-btn { min-height: 44px; min-width: 68px; font-size: 14px; font-weight: 700; }
+.angle-touch-btn { min-height: 44px; min-width: 68px; font-size: 10.5pt; font-weight: 700; }
 
 /* Enlarge HeaderBar navigation back button for easy thumb reaches */
 headerbar {
@@ -46,7 +47,7 @@ headerbar button.image-button {
 combobox button,
 dropdown > button {
     min-height: 40px;
-    font-size: 14px;
+    font-size: 10.5pt;
     font-weight: 600;
     border-radius: 10px;
 }
@@ -84,7 +85,7 @@ switch {
 .status-pill-experimental {
     border-radius: 9999px;
     padding: 3px 12px;
-    font-size: 12.5px;
+    font-size: 9.375pt;
     font-weight: 700;
 }
 
@@ -140,7 +141,7 @@ switch {
     padding: 6px 8px 6px 14px;
 }
 
-.warning-card-compact .warning-text { font-size: 13px; }
+.warning-card-compact .warning-text { font-size: 9.75pt; }
 
 .warning-card image {
     color: #ff9800;
@@ -149,14 +150,14 @@ switch {
 .warning-text {
     color: #ff9800;
     font-weight: 500;
-    font-size: 13.5px;
+    font-size: 10.125pt;
     line-height: 1.35;
 }
 
 .focus-trend-badge {
     padding: 6px 14px;
     border-radius: 9999px;
-    font-size: 13px;
+    font-size: 9.75pt;
     font-weight: 700;
     letter-spacing: 0.3px;
 }
@@ -201,7 +202,7 @@ switch {
 }
 
 .camera-tab-btn {
-    font-size: 13px;
+    font-size: 9.75pt;
     font-weight: 600;
     padding: 6px 12px;
     border-radius: 10px;
@@ -239,7 +240,7 @@ switch {
     border: 1px solid alpha(@window_fg_color, 0.12);
     border-radius: 8px;
     padding: 3px 10px;
-    font-size: 12px;
+    font-size: 9pt;
     font-weight: 500;
 }
 
@@ -263,18 +264,18 @@ switch {
 }
 
 .apply-all-card label.title {
-    font-size: 18px;
+    font-size: 13.5pt;
     font-weight: 700;
 }
 
 .apply-all-card label.step-title {
-    font-size: 14px;
+    font-size: 10.5pt;
     font-weight: 600;
     color: @accent_color;
 }
 
 .apply-all-card label.detail-text {
-    font-size: 13px;
+    font-size: 9.75pt;
     color: alpha(@window_fg_color, 0.7);
 }
 
@@ -306,13 +307,13 @@ switch {
 
 .camopt-panel { padding: 12px 14px; }
 
-.camopt-small { font-size: 12px; color: alpha(@window_fg_color, 0.62); }
+.camopt-small { font-size: 9pt; color: alpha(@window_fg_color, 0.62); }
 
-.camopt-heading { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: alpha(@window_fg_color, 0.55); }
+.camopt-heading { font-size: 8.25pt; font-weight: 700; letter-spacing: 0.06em; color: alpha(@window_fg_color, 0.55); }
 
-.camopt-title { font-size: 17px; font-weight: 800; }
+.camopt-title { font-size: 12.75pt; font-weight: 800; }
 
-.camopt-dot { font-size: 10px; }
+.camopt-dot { font-size: 7.5pt; }
 
 .camopt-ok { color: #57e389; }
 
@@ -323,19 +324,19 @@ switch {
 .camopt-neutral { color: alpha(@window_fg_color, 0.45); }
 
 /* control grid: one touch-sized (40 px) line per control */
-.camctl-label { font-size: 13px; }
+.camctl-label { font-size: 9.75pt; }
 
 .camctl-grid > label.camctl-label { min-height: 40px; }
 
-.camctl-value { font-size: 12px; color: alpha(@window_fg_color, 0.70); }
+.camctl-value { font-size: 9pt; color: alpha(@window_fg_color, 0.70); }
 
 .camctl-grid switch { padding: 6px 10px; }
 
-.camopt-empty { font-size: 13px; color: alpha(@window_fg_color, 0.45); }
+.camopt-empty { font-size: 9.75pt; color: alpha(@window_fg_color, 0.45); }
 
 .camopt-frame { border-radius: 10px; background-color: black; }
 
-.camopt-log { font-size: 12px; padding: 8px; border-radius: 8px; }
+.camopt-log { font-size: 9pt; padding: 8px; border-radius: 8px; }
 
 .camopt-note { border-radius: 10px; padding: 10px 14px; background-color: alpha(@window_fg_color, 0.06); }
 
@@ -359,30 +360,30 @@ button.cam-card.selected { border-color: @accent_bg_color; }
 
 .camctl-sec { border-bottom: 1px solid alpha(@window_fg_color, 0.08); }
 
-.camctl-sec-sum { font-size: 12px; color: alpha(@window_fg_color, 0.62); }
+.camctl-sec-sum { font-size: 9pt; color: alpha(@window_fg_color, 0.62); }
 
 .camctl-row { padding: 0 16px; min-height: 50px; }
 
-.camctl-hint { font-size: 11.5px; color: alpha(@window_fg_color, 0.5); padding: 0 16px 6px 16px; }
+.camctl-hint { font-size: 8.625pt; color: alpha(@window_fg_color, 0.5); padding: 0 16px 6px 16px; }
 
-button.cam-step { min-width: 38px; min-height: 38px; padding: 0; border-radius: 8px; font-weight: 700; font-size: 16px; }
+button.cam-step { min-width: 38px; min-height: 38px; padding: 0; border-radius: 8px; font-weight: 700; font-size: 12pt; }
 
 button.cam-revert { min-width: 38px; min-height: 38px; padding: 0; border-radius: 8px; color: #f8e45c; background-color: alpha(#e5a50a, 0.16); }
 
-.camctl-seg toggle { min-height: 34px; padding: 0 12px; font-size: 13px; }
-.seg-compact toggle { min-height: 30px; min-width: 34px; padding: 0 8px; font-size: 12px; }
+.camctl-seg toggle { min-height: 34px; padding: 0 12px; font-size: 9.75pt; }
+.seg-compact toggle { min-height: 30px; min-width: 34px; padding: 0 8px; font-size: 9pt; }
 
-.camctl-value-btn { min-width: 64px; padding: 0 4px; font-size: 12px; font-weight: 600; }
+.camctl-value-btn { min-width: 64px; padding: 0 4px; font-size: 9pt; font-weight: 600; }
 
 .camctl-grid scale trough { min-height: 8px; }
 
 .camctl-grid scale slider { min-width: 26px; min-height: 26px; }
 
-.camopt-tag { background-color: rgba(0, 0, 0, 0.65); color: white; border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 700; }
+.camopt-tag { background-color: rgba(0, 0, 0, 0.65); color: white; border-radius: 7px; padding: 4px 10px; font-size: 9pt; font-weight: 700; }
 
-.camopt-table-head { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: alpha(@window_fg_color, 0.5); }
+.camopt-table-head { font-size: 8.25pt; font-weight: 700; letter-spacing: 0.06em; color: alpha(@window_fg_color, 0.5); }
 
-.camopt-cell { font-size: 13px; font-weight: 400; }
+.camopt-cell { font-size: 9.75pt; font-weight: 400; }
 
 .camopt-cell.heading { font-weight: 700; }
 
@@ -391,7 +392,7 @@ button.cam-revert { min-width: 38px; min-height: 38px; padding: 0; border-radius
     border-radius: 999px;
     min-height: 24px;
     padding: 0 10px;
-    font-size: 12.5px;
+    font-size: 9.375pt;
     font-weight: 700;
 }
 
@@ -424,7 +425,7 @@ button.page-chip {
     border-radius: 9999px;
     padding: 4px 12px;
     min-height: 0;
-    font-size: 13px;
+    font-size: 9.75pt;
     background-color: alpha(@window_fg_color, 0.08);
 }
 button.page-chip.lit { background-color: @accent_bg_color; color: @accent_fg_color; }
@@ -445,7 +446,7 @@ button.page-chip.lit { background-color: @accent_bg_color; color: @accent_fg_col
 .ks-stage.hero { min-height: 0; padding: 22px 0; }
 button.ks-mon { padding: 4px; border-radius: 16px; background: none; }
 button.ks-mon:hover { background-color: alpha(white, 0.04); }
-.ks-tag { border-radius: 9999px; padding: 2px 9px; font-size: 11px; font-weight: 700; background-color: alpha(white, 0.08); color: alpha(white, 0.7); }
+.ks-tag { border-radius: 9999px; padding: 2px 9px; font-size: 8.25pt; font-weight: 700; background-color: alpha(white, 0.08); color: alpha(white, 0.7); }
 .ks-tag.kiosk { background-color: alpha(@accent_bg_color, 0.2); color: @accent_color; }
 .ks-sheet { border-radius: 18px; background-color: alpha(@window_fg_color, 0.05); border: 1px solid alpha(white, 0.06); padding: 12px 16px; }
 /* Adjust pages: a screen's page as one picture button, its choices in a menu */
@@ -469,14 +470,14 @@ button.light-btn { background-color: #f6f5f4; color: #1e1e1e; border-radius: 12p
 button.light-btn:hover { background-color: #ffffff; }
 button.light-btn:disabled { background-color: alpha(#f6f5f4, 0.35); color: alpha(#1e1e1e, 0.7); }
 /* row tiles: round icon, title and a dim line, then a switch, a button or a check */
-.ks-row { border-radius: 16px; background-color: alpha(@window_fg_color, 0.05); border: 1px solid alpha(white, 0.06); min-height: 64px; padding: 0 14px 0 12px; }
-button.ks-row { padding: 0 14px 0 12px; font-weight: normal; }
+.ks-row { border-radius: 16px; background-color: alpha(@window_fg_color, 0.05); border: 1px solid alpha(white, 0.06); min-height: 48px; padding: 8px 14px 8px 12px; }
+button.ks-row { padding: 8px 14px 8px 12px; font-weight: normal; }
 button.ks-row:hover { background-color: alpha(@window_fg_color, 0.09); }
 .ks-icon { min-width: 40px; min-height: 40px; border-radius: 9999px; background-color: alpha(@window_fg_color, 0.07); }
 .ks-check { min-width: 28px; min-height: 28px; border-radius: 9999px; background-color: alpha(#2ec27e, 0.18); color: #57e389; }
 /* something waiting for the user (an update, an older copy): tinted in the accent colour */
 .ks-notice { background-color: alpha(@accent_bg_color, 0.14); border-color: alpha(@accent_bg_color, 0.3); }
-.ks-hero-title { font-size: 24px; font-weight: 800; }
+.ks-hero-title { font-size: 18pt; font-weight: 800; }
 button.ks-menu-item.destructive { color: #ff7b63; }
 popover.ks-more > contents { padding: 6px; min-width: 200px; }
 /* tabs with the white look of a lit tile */
@@ -488,9 +489,9 @@ popover.ks-more > contents { padding: 6px; min-width: 200px; }
 .ip-page { background-image: radial-gradient(circle at 50% 45%, #1d2b4f 0%, #0c1124 75%); border-radius: 0 0 10px 10px; min-height: 150px; }
 .ip-frame { border: 4px solid #0b0b0d; border-radius: 14px; }
 .ip-menu { background-color: #36363a; border-radius: 12px; border: 1px solid alpha(white, 0.08); padding: 6px; box-shadow: 0 8px 24px alpha(black, 0.5); }
-.ip-menu-row { min-height: 30px; padding: 0 10px 0 6px; font-size: 13px; }
+.ip-menu-row { min-height: 30px; padding: 0 10px 0 6px; font-size: 9.75pt; }
 .ip-menu-row image { color: alpha(white, 0.8); }
-.ip-caption { font-size: 13px; color: alpha(white, 0.6); }
+.ip-caption { font-size: 9.75pt; color: alpha(white, 0.6); }
 .ks-exp { color: #f8e45c; }
 .ks-field { border-radius: 12px; background-color: alpha(@window_fg_color, 0.06); min-height: 44px; padding: 0 6px 0 14px; }
 .ks-field entry { background: none; box-shadow: none; outline: none; min-height: 40px; }
