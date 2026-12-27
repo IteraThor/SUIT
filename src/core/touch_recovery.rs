@@ -74,6 +74,9 @@ while [ $i -lt {wait} ]; do
     sleep 1
     i=$((i + 1))
 done
+# only when the display is surely there: with no touch monitor (e.g. a Wireless Screen PC) or an unknown
+# connector it would power off every other start-up
+display_state || {{ echo "Display ${{CONNECTOR:-unknown}} not seen attached: nothing to do"; exit 0; }}
 if [ -e "$MARK" ]; then
     rm -f "$MARK"
     echo "Touchscreen $TOUCH still missing after one power off and on: leaving it"
@@ -141,6 +144,21 @@ pub fn set_enabled(enable: bool) -> (bool, String) {
         return (false, tr("Could not set up touch after power cuts."));
     }
     (true, tr(if enable { "Touch after power cuts on." } else { "Touch after power cuts off." }))
+}
+
+/// Rewrite an installed check with the current script, keeping its touchscreen and connector. Scripts from
+/// before 2026-12-13 powered off every other start-up when the connector was unknown and touch was missing.
+pub fn refresh_installed() {
+    let Ok(old) = std::fs::read_to_string(SCRIPT) else { return };
+    let val = |k: &str| old.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").to_string();
+    let (id, conn) = (val("TOUCH="), val("CONNECTOR="));
+    if !is_usb_id(&id) || !(conn.is_empty() || is_connector(&conn)) {
+        return;
+    }
+    let new = script(&id, &conn);
+    if new != old {
+        log::info!("Touch after power cuts: updating the start-up check ({} on {:?}): {}", id, conn, sudo_write(SCRIPT, &new));
+    }
 }
 
 /// One-line state for the switch.

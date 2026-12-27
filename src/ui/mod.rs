@@ -60,6 +60,7 @@ pub fn run_app(start: Option<fn(&Win)>) -> i32 {
         gtk::Window::set_default_icon_name("de.iterathor.suit.gtk");
         let first = w2.borrow().is_none();
         if first {
+            std::thread::spawn(crate::core::touch_recovery::refresh_installed);
             let w = Win::new(app);
             // `open-page` (a page name): what other programs use to show a page of a running SUIT,
             // e.g. the SUIT keyboard's gear key opens "keyboard"

@@ -1078,6 +1078,37 @@ fn touch_recovery_script_is_valid_shell() {
     }
 }
 
+/// Runs the start-up check against a fake /sys; the power off is only printed.
+#[test]
+fn touch_recovery_powers_off_only_with_the_display_attached() {
+    use crate::core::touch_recovery::script;
+    let dir = std::env::temp_dir().join(format!("suit-touch-recovery-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["sys/bus/usb/devices", "sys/class/rtc/rtc0", "sys/class/drm/card1-DP-3", "var/lib"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("sys/class/drm/card1-DP-3/status"), "connected\n").unwrap();
+    let root = dir.to_string_lossy().to_string();
+    let powers_off = |conn: &str| {
+        let s = script("27c0:0859", conn)
+            .replace("/sys/", &format!("{root}/sys/"))
+            .replace("/var/lib/", &format!("{root}/var/lib/"))
+            .replace("sleep 1", ":")
+            .replace("systemctl --no-block poweroff", "echo POWEROFF");
+        assert!(!s.contains("systemctl"));
+        let out = std::process::Command::new("sh").args(["-c", &s]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("POWEROFF")
+    };
+    // connector unknown, or no such display: never, at no start-up
+    for conn in ["", "DP-9"] {
+        assert!(!powers_off(conn) && !powers_off(conn), "{conn:?}");
+    }
+    // touch missing with its display attached: once, not twice in a row
+    assert!(powers_off("DP-3"));
+    assert!(!powers_off("DP-3"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn performance_offered_on_tested_pcs_only() {
     assert_eq!(performance::tested_pc("Wyse 5070 Thin Client\n"), Some("Wyse 5070"));
