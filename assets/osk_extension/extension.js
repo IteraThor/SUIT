@@ -16,6 +16,7 @@ import St from 'gi://St';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as KeyboardUI from 'resource:///org/gnome/shell/ui/keyboard.js';
+import * as IBusManager from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import * as InputSources from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import * as SwitcherPopup from 'resource:///org/gnome/shell/ui/switcherPopup.js';
 
@@ -236,6 +237,17 @@ export default class SuitOskExtension extends Extension {
                 ext._keyboardOverSwitcher(this);
             return shown;
         });
+        // GNOME's keyboard switches IBus to Typing Booster for its word suggestions (when that
+        // is installed): its key grid jumps each time it refills them. Ours has its own, so the
+        // switch stays off while ours is in place, and one GNOME's keyboard made goes back.
+        const ibus = IBusManager.getIBusManager();
+        this._injections.overrideMethod(Object.getPrototypeOf(ibus), 'setCompletionEnabled',
+            original => function (enabled) {
+                return enabled ? Promise.resolve(false) : original.call(this, false);
+            });
+        if (ibus._oskCompletion)
+            ibus.setCompletionEnabled(false).then(() => Main.inputMethod.update()).catch(logError);
+
         const visible = Object.getOwnPropertyDescriptor(proto, 'visible');
         this._visibleDescriptor = visible;
         Object.defineProperty(proto, 'visible', {

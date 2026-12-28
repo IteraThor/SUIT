@@ -534,13 +534,56 @@ pub fn is_suit_keyboard_enabled() -> bool {
     is_extension_enabled(OSK_UUID, &osk_user_dir())
 }
 
+/// GNOME's keyboard takes its word suggestions from this IBus engine, and its keys jump each time it
+/// refills them. The SUIT Keyboard has suggestions of its own.
+pub const TYPING_BOOSTER_PKG: &str = "ibus-typing-booster";
+
+/// True when the user picked Typing Booster as an input source of their own (`gsettings get
+/// org.gnome.desktop.input-sources sources`): then it stays.
+pub fn typing_booster_is_input_source(sources: &str) -> bool {
+    sources.contains("'typing-booster'")
+}
+
+/// With the SUIT Keyboard switched on, GNOME's keyboard must not come back (SUIT start, after an update,
+/// switching it on): a keyboard GNOME stopped (error, a disabled state) is switched on again, and Typing
+/// Booster goes, unless it is an input source of its own. True when nothing is left to do.
+pub fn ensure_suit_keyboard_alone() -> bool {
+    if !is_suit_keyboard_enabled() {
+        return true;
+    }
+    let mut ok = true;
+    if gsettings_get("org.gnome.shell", "disable-user-extensions") == "true" {
+        gsettings_set("org.gnome.shell", "disable-user-extensions", "false");
+        log::info!("SUIT Keyboard: user extensions were switched off, on again");
+    }
+    if let Some(state @ ("INACTIVE" | "ERROR")) = extension_state(OSK_UUID) {
+        let r = enable_extension(OSK_UUID, &osk_source_dir(), &osk_user_dir());
+        log::warn!("SUIT Keyboard was {} in GNOME Shell (GNOME's keyboard showed), enabled again: {}", state, r);
+        ok &= r != "failed";
+    }
+    if run(&["rpm", "-q", TYPING_BOOSTER_PKG], Some(10)).code == 0
+        && !typing_booster_is_input_source(&gsettings_get("org.gnome.desktop.input-sources", "sources"))
+    {
+        let r = run(&["sudo", "-n", "dnf", "remove", "-y", TYPING_BOOSTER_PKG], Some(300));
+        if r.code == 0 {
+            log::info!("Removed {}: GNOME's keyboard no longer switches IBus to it", TYPING_BOOSTER_PKG);
+        } else {
+            log::warn!("Could not remove {}: {}", TYPING_BOOSTER_PKG, r.stderr.trim().lines().last().unwrap_or("failed"));
+            ok = false;
+        }
+    }
+    ok
+}
+
 /// Switch SUIT's own on-screen keyboard on or off. Off, GNOME's keyboard is back.
 pub fn set_suit_keyboard(enabled: bool) -> (bool, String) {
     if !enabled {
         disable_extension(OSK_UUID);
         return (true, "SUIT keyboard turned off.".into());
     }
-    match enable_extension(OSK_UUID, &osk_source_dir(), &osk_user_dir()) {
+    let r = enable_extension(OSK_UUID, &osk_source_dir(), &osk_user_dir());
+    ensure_suit_keyboard_alone();
+    match r {
         "active" => (true, "SUIT keyboard turned on. Tap a text field to try it.".into()),
         "failed" => (false, "SUIT keyboard failed to start. Check the GNOME Shell log.".into()),
         _ => (true, "SUIT keyboard installed. Log out and back in once to use it.".into()),

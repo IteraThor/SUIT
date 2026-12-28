@@ -262,6 +262,7 @@ impl Win {
                 update::ensure_camera_keeper();
                 crate::core::display::migrate_legacy(false);
                 update::ensure_shell_extensions_installed();
+                crate::core::desktop::ensure_suit_keyboard_alone();
                 crate::core::kiosk::sync_extension_files();
                 crate::core::kiosk::ensure_lock_cleanup();
                 if !crate::core::kiosk_screens::load().screens.is_empty() {

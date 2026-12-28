@@ -752,6 +752,13 @@ fn extension_install_copies_subfolders() {
 }
 
 #[test]
+fn typing_booster_stays_only_as_an_input_source_of_its_own() {
+    assert!(!desktop::typing_booster_is_input_source("[('xkb', 'de')]"));
+    assert!(!desktop::typing_booster_is_input_source("@a(ss) []"));
+    assert!(desktop::typing_booster_is_input_source("[('xkb', 'de'), ('ibus', 'typing-booster')]"));
+}
+
+#[test]
 fn kiosk_screens_extension_placement() {
     // the position fallback for windows move_to_monitor() did not move (tools/kiosk-screens-test/unit.js)
     let dir = desktop::kiosk_screens_source_dir();

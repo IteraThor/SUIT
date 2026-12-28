@@ -125,6 +125,7 @@ pub fn apply_update(project: Option<&Path>) -> (bool, String) {
     ensure_autodarts_service();
     ensure_camera_keeper();
     super::display::migrate_legacy(false);
+    super::desktop::ensure_suit_keyboard_alone();
     (true, "SUIT updated successfully.".into())
 }
 
