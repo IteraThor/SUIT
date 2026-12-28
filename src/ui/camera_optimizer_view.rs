@@ -875,7 +875,7 @@ impl CameraOptimizerPage {
     fn ask_prepare(self: &Rc<Self>) {
         let Some(size) = self.chosen_size() else { return };
         let ad = self.status.borrow().as_ref().map(|s| s.ad_size);
-        let mut body = tr("Autodarts stops for about 3 minutes and restarts by itself.\n\nDarts removed, lights on, hands away from the board?");
+        let mut body = tr("Autodarts stops for about 4 minutes and restarts by itself.\n\nDarts removed, lights on, hands away from the board?");
         body += &format!("\n\n{}", trf("Resolution: {size}", &[("size", &oneclick::size_label(size))]));
         if ad.is_some() && ad != Some(size) {
             body += &format!(" · {}", tr("Autodarts is switched to it when you apply; the board must then be calibrated again."));
