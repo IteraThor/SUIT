@@ -12,7 +12,7 @@ use super::autodarts::{autodarts_index, get_bytes, get_json, AUTODARTS_API};
 use super::capture::{luma, valid_jpeg, START_DISCARD};
 use super::daemon::{cameras, is_streaming};
 use super::models::{self, Gain};
-use super::settings::{apply_prestream, apply_streaming, apply_uvc, q_addr, set_uvc, Settings};
+use super::settings::{apply_prestream, apply_streaming, apply_uvc, auto_wb, q_addr, set_uvc, Settings, wb_now};
 use super::v4l2::Camera;
 use super::xu::Xu;
 use super::{board, oneclick, profiles, service};
@@ -408,7 +408,9 @@ impl Live {
             "sharpness": laplacian_var(last, &mask),
             "blockiness": blockiness(last, &mask),
             "kb": kb,
-            "white_target": WHITE_TARGET,
+            "white_target": profiles::get(&self.dev)
+                .and_then(|p| p["meta"]["white_target"].as_f64().or(p["meta"]["reference"]["white"].as_f64()))
+                .unwrap_or(WHITE_TARGET),
             "board_mask": hm.is_some(),
         });
         if fr.len() >= 4 && source == "own stream" {
@@ -547,6 +549,13 @@ pub fn current_settings(dev: &str) -> Settings {
         } else if info["profile"].is_object() {
             s.sensor = Settings::from_json(&info["profile"]["settings"]).sensor;
         }
+        s.isp = if info["streaming"].as_bool().unwrap_or(false) {
+            Xu::open(dev).and_then(|xu| wb_now(&xu, &s.uvc)).unwrap_or_default()
+        } else if auto_wb(&s.uvc) {
+            Default::default()
+        } else {
+            Settings::from_json(&info["profile"]["settings"]).isp
+        };
     }
     s
 }
@@ -574,6 +583,12 @@ pub fn set_control(dev: &str, layer: &str, name: &str, value: i64) -> Result<Val
     if layer == "uvc" {
         if let Some(s) = s.as_mut() {
             s.uvc.insert(name.into(), value);
+            if name.starts_with("white_balance") {
+                // the user takes over: the optimizer's fixed gains would undo this
+                if let Some(w) = models::of_device(dev).and_then(|m| m.wb.as_ref()) {
+                    s.isp.retain(|a, _| !w.has(*a));
+                }
+            }
         }
         let cam = Camera::open(dev)?;
         set_uvc(&cam, name, value)?;

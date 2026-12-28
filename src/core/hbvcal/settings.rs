@@ -5,6 +5,7 @@
 //!   2. `uvc`      standard V4L2/UVC controls (exposure writes re-assert sensor gain 0x80).
 //!   3. `sensor`   sensor registers (models.rs), written last, while streaming.
 //!   4. `isp`      raw XDATA ISP registers, written last, while streaming (experimental).
+use super::models::Gain;
 use super::v4l2::{Camera, CID};
 use super::xu::Xu;
 use serde_json::{json, Value};
@@ -103,8 +104,9 @@ impl Settings {
     }
 }
 
+/// The firmware's own stream-width classes (compares in every build: wider than 1280, wider than 640).
 pub fn q_class(width: u32) -> &'static str {
-    if width >= 1920 {
+    if width > 1280 {
         "large"
     } else if width > 640 {
         "mid"
@@ -213,6 +215,22 @@ pub fn apply_uvc(cam: &Camera, uvc: &BTreeMap<String, i64>, strict: bool) -> io:
     Ok(failed)
 }
 
+/// Is this ISP address one of the model's white balance registers? Auto white balance drives those itself.
+pub fn is_wb(xu: &Xu, addr: u32) -> bool {
+    xu.model.and_then(|m| m.wb.as_ref()).is_some_and(|w| w.has(addr))
+}
+
+pub fn auto_wb(uvc: &BTreeMap<String, i64>) -> bool {
+    uvc.get("white_balance_automatic").copied().unwrap_or(0) != 0
+}
+
+/// The fixed white balance gains the camera runs with; empty in auto white balance or where they are not mapped.
+pub fn wb_now(xu: &Xu, uvc: &BTreeMap<String, i64>) -> io::Result<BTreeMap<u32, i64>> {
+    let Some(w) = xu.model.and_then(|m| m.wb.as_ref()).filter(|_| !auto_wb(uvc)) else { return Ok(BTreeMap::new()) };
+    let d = xu.mem_read(w.gains, 6)?;
+    Ok(w.settings(d[0] as i64 | (d[1] as i64) << 8, d[4] as i64 | (d[5] as i64) << 8))
+}
+
 /// Layers 2–4: while streaming.
 pub fn apply_streaming(cam: &mut Camera, xu: &Xu, s: &Settings, settle_frames: usize) -> io::Result<()> {
     apply_uvc(cam, &s.uvc, true)?;
@@ -222,7 +240,9 @@ pub fn apply_streaming(cam: &mut Camera, xu: &Xu, s: &Settings, settle_frames: u
             xu.sensor_write(*reg, *val as u8)?;
         }
         for (addr, val) in &s.isp {
-            xu.mem_write(*addr, &[*val as u8])?;
+            if !(is_wb(xu, *addr) && auto_wb(&s.uvc)) {
+                xu.mem_write(*addr, &[*val as u8])?;
+            }
         }
     }
     for _ in 0..settle_frames {
@@ -249,10 +269,14 @@ pub fn snapshot(cam: &Camera, xu: Option<&Xu>, width: u32) -> Settings {
             }
             if cam.streaming {
                 let mut m = BTreeMap::new();
-                for r in SNAPSHOT_REGS {
+                // SNAPSHOT_REGS are OmniVision's 16-bit addresses; a sensor with other registers: only its gain
+                let gain = xu.model.filter(|m| m.sensor_apply.is_some()).map(|m| m.gain);
+                let regs = if let Some(Gain::Sensor { reg, .. }) = gain { vec![reg] } else { SNAPSHOT_REGS.to_vec() };
+                for r in regs {
                     m.insert(r, xu.sensor_read(r)? as i64);
                 }
                 s.sensor = m;
+                s.isp = wb_now(xu, &s.uvc)?;
             }
             Ok(())
         })();

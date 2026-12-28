@@ -760,10 +760,10 @@ impl CameraOptimizerPage {
             // JPEG quality only where a camera lets us set it (full mode)
             let jpeg = sup.iter().any(|c| c.s.mode == "full");
             let t = match (sup.len() == 1, jpeg) {
-                (true, true) => tr("Calibrates exposure, gain and JPEG quality for 1 camera. Takes about 3 minutes."),
-                (true, false) => tr("Calibrates exposure and gain for 1 camera. Takes about 3 minutes."),
-                (false, true) => trf("Calibrates exposure, gain and JPEG quality for {n} cameras and matches them. Takes about 3 minutes.", &[("n", &sup.len())]),
-                (false, false) => trf("Calibrates exposure and gain for {n} cameras and matches them. Takes about 3 minutes.", &[("n", &sup.len())]),
+                (true, true) => tr("Tunes brightness, contrast, colors, sharpness and JPEG quality of 1 camera on your board. Takes about 4 minutes."),
+                (true, false) => tr("Tunes brightness, contrast, colors and sharpness of 1 camera on your board. Takes about 4 minutes."),
+                (false, true) => trf("Tunes brightness, contrast, colors, sharpness and JPEG quality of {n} cameras on your board and matches them. Takes about 4 minutes.", &[("n", &sup.len())]),
+                (false, false) => trf("Tunes brightness, contrast, colors and sharpness of {n} cameras on your board and matches them. Takes about 4 minutes.", &[("n", &sup.len())]),
             };
             ("camera-web-symbolic", "", tr("Ready to optimize"), t)
         };
@@ -1137,7 +1137,7 @@ impl CameraOptimizerPage {
     }
 
     /// What the last optimization found, for the review screen ("" when it is not the last job).
-    fn review_note(j: &JobView) -> String {
+    pub(crate) fn review_note(j: &JobView) -> String {
         let Some(o) = j.result.as_object().filter(|o| j.name == "optimize" && !o.is_empty()) else { return String::new() };
         let vals: Vec<&Value> = o.values().filter(|v| v.is_object()).collect();
         let Some(first) = vals.first() else { return String::new() };
@@ -1155,6 +1155,20 @@ impl CameraOptimizerPage {
         }
         if let Some(w) = j.result["warning"].as_str() {
             n += &format!(" {}", w);
+        }
+        // against the cameras' own auto mode, on average
+        let change = |f: fn(&Value) -> Option<f64>| -> Option<f64> {
+            let v: Vec<f64> = vals.iter().filter_map(|r| Some(100.0 * (f(&r["picture"]["tuned"])? / f(&r["picture"]["auto"])?.max(0.01) - 1.0))).collect();
+            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+        };
+        if let (Some(c), Some(z)) = (change(|p| Some(p["white"].as_f64()? - p["black"].as_f64()?)), change(|p| p["noise"].as_f64())) {
+            n += &format!(" {}", trf("Against the cameras' own auto mode: contrast {contrast} %, picture noise {noise} %.", &[("contrast", &format!("{:+.0}", c)), ("noise", &format!("{:+.0}", z))]));
+        }
+        if vals.iter().any(|r| r["picture"]["own_look"].as_array().is_some_and(|w| !w.is_empty())) {
+            n += &format!(" {}", tr("Some cameras keep their own look at a fixed exposure: tuning did not improve it."));
+        }
+        if vals.iter().any(|r| r["picture"]["board_found"].as_bool() == Some(false)) {
+            n += &format!(" {}", tr("The board was not recognized on every camera: check that each one sees all of it, then optimize again."));
         }
         if vals.iter().any(|r| r["white_short"].as_bool().unwrap_or(false)) {
             n += &format!(" {}", tr("Some cameras stay darker than the target: more light on the board would help."));

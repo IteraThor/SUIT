@@ -1,6 +1,6 @@
 //! Unit tests for the pure helpers ported from Python.
 use crate::core::{autodarts, desktop, performance, power, util, wireless_screen as ws};
-use crate::core::hbvcal::{autocal, models, oneclick, profiles, settings::{self, Settings}};
+use crate::core::hbvcal::{autocal, models, oneclick, profiles, settings::{self, Settings}, tune};
 
 #[test]
 fn fmt_named_and_specs() {
@@ -49,6 +49,7 @@ fn q_levels() {
     assert!(oneclick::strong_compression(o, 16) && !oneclick::strong_compression(o, 14));
     assert_eq!(settings::q_class(1280), "mid");
     assert_eq!(settings::q_class(1920), "large");
+    assert_eq!(settings::q_class(1440), "large");
     assert_eq!(settings::q_class(640), "small");
 }
 
@@ -85,6 +86,13 @@ fn camera_models() {
     assert_eq!((o.q_committed, o.q_range.0, *o.q_levels.last().unwrap()), (Some(0xD102), 4, 0x14));
     assert_eq!(o.frame_limit(480), Some(175.0));
     assert!(models::OV9732.build("01/01/24").is_none());
+    // F2655HD: Q byte per width class, 30 fps exposure limit, only its verified firmware
+    assert_eq!(models::by_usb_id("0bdc:0011").map(|m| m.key), Some("f2655hd"));
+    let f = models::F2655HD.build("12/21/26").unwrap();
+    let slot = |w| f.q_slots.iter().find(|(c, _, _)| *c == settings::q_class(w)).map(|(_, a, s)| (*a, *s));
+    assert_eq!((slot(1920), slot(1280), slot(640)), (Some((0xD6ED, 36)), Some((0xD8FC, 30)), Some((0xD793, 20))));
+    assert!(models::F2655HD.build("11/21/26").is_none());
+    assert_eq!(models::F2655HD.exp_units(0.98 / 30.0), 2206);
     assert_eq!(models::OV9732.exp_units(0.01), 1600);
     assert_eq!(models::OV2710.exp_units(0.01), 200);
 }
@@ -1143,4 +1151,84 @@ fn autoglow_firewall_ports() {
 #[ignore]
 fn screen_setup_here() {
     println!("{:?}", crate::core::autoglow::screen_setup("0.74.0"));
+}
+
+/// A dartboard seen at an angle, drawn field by field (BGR); `rings`: colours of the two kinds of double and treble.
+fn drawn_board(w: i32, h: i32, rings: [[f64; 3]; 2]) -> opencv::core::Mat {
+    use opencv::core::{Mat, Point, Scalar, Vector, CV_8UC3};
+    let mut m = Mat::new_rows_cols_with_default(h, w, CV_8UC3, Scalar::new(60., 80., 100., 0.)).unwrap();
+    let r = w as f64 * 0.33;
+    let mut wedge = |r0: f64, r1: f64, i: i32, c: [f64; 3]| {
+        let at = |r: f64, a: f64| Point::new((w as f64 / 2.0 + r * a.cos()) as i32, (h as f64 / 2.0 + 0.7 * r * a.sin()) as i32);
+        let a = |k: i32| (i * 18 + k * 3) as f64 * std::f64::consts::PI / 180.0;
+        let p: Vector<Point> = (0..=6).map(|k| at(r1, a(k))).chain((0..=6).rev().map(|k| at(r0, a(k)))).collect();
+        opencv::imgproc::fill_convex_poly_def(&mut m, &p, Scalar::new(c[0], c[1], c[2], 0.)).unwrap();
+        p
+    };
+    for i in 0..20 {
+        let field = if i % 2 == 0 { [25., 25., 25.] } else { [215., 220., 222.] };
+        let ring = rings[(i % 2) as usize];
+        wedge(0.0, r, i, field);
+        wedge(0.94 * r, r, i, ring);
+        wedge(0.57 * r, 0.63 * r, i, ring);
+    }
+    m
+}
+
+#[test]
+fn board_fields_found_by_color() {
+    let (red, green) = ([40., 40., 210.], [70., 140., 20.]);
+    for (w, h) in [(640, 480), (1280, 960), (1920, 1080)] {
+        let m = drawn_board(w, h, [red, green]);
+        let f = tune::find_fields(&m).unwrap().expect("board");
+        let l = tune::look(&[m.clone(), m], &f, 255.0).unwrap();
+        assert!((l.white - 220.0).abs() < 4.0 && (l.black - 25.0).abs() < 2.0, "{}x{}: {:?}", w, h, l);
+        assert!((l.mid.unwrap() - 94.0).abs() < 4.0 && l.clip == 0.0 && l.crush == 0.0, "{:?}", l);
+        assert!((l.rgb[2] - 215.0).abs() < 2.0 && (l.rgb[0] - 222.0).abs() < 2.0, "{:?}", l);
+    }
+    // no red and green rings: not taken for a board
+    assert!(tune::find_fields(&drawn_board(1280, 960, [[200., 90., 20.], [200., 90., 20.]])).unwrap().is_none());
+}
+
+#[test]
+fn tuned_picture_has_to_beat_auto() {
+    let auto = tune::Look { white: 225.0, black: 63.0, rgb: [225.0, 226.0, 222.0], noise: 1.6, ..Default::default() };
+    let good = tune::Look { white: 226.0, black: 26.0, rgb: [226.0, 226.0, 223.0], noise: 1.5, ..Default::default() };
+    assert!(tune::worse_than(&good, &auto).is_empty());
+    // the flat, grey picture of the first F2655HD version
+    let flat = tune::Look { white: 197.0, black: 64.0, ..good.clone() };
+    assert_eq!(tune::worse_than(&flat, &auto), ["less contrast"]);
+    let blown = tune::Look { clip: 30.0, ..good.clone() };
+    assert_eq!(tune::worse_than(&blown, &auto), ["clipped white"]);
+    let yellow = tune::Look { rgb: [226.0, 226.0, 190.0], ..good };
+    assert_eq!(tune::worse_than(&yellow, &auto), ["tinted white"]);
+}
+
+#[test]
+fn white_balance_gains() {
+    let w = models::F2655HD.wb.as_ref().unwrap();
+    let s = w.settings(0x17E, 0x23E);
+    assert_eq!(s.values().copied().collect::<Vec<_>>(), [0x7E, 1, 0, 1, 0x3E, 2, 255, 255, 255, 0x80]);
+    assert_eq!(s.keys().next_back(), Some(&0x8279)); // the register that starts it is written last
+    // too blue and slightly too little red: both move the right way, by about the measured error
+    let aim = tune::white_aim([224.0, 225.0, 219.0]);
+    assert!(aim[0] == 1.0 && (aim[1] - 0.986).abs() < 0.001, "{:?}", aim);
+    let (r, b) = tune::next_gains((379, 580), [218.0, 219.0, 225.0], aim);
+    assert!(r > 379 && r < 384 && b < 565 && b > 550, "{} {}", r, b);
+    // cream sisal stays cream: only a little of the camera's own colour is corrected
+    let cream = tune::white_aim([225.0, 210.0, 170.0]);
+    assert!((cream[0] - 1.011).abs() < 0.01 && (cream[1] - 0.87).abs() < 0.01, "{:?}", cream);
+}
+
+#[test]
+fn optimizer_review_compares_with_auto() {
+    use serde_json::json;
+    let cam = |found: bool| json!({"mjpeg_q": 20, "resolution": "1280x960", "white_short": false, "picture": {"board_found": found, "own_look": [],
+        "auto": {"white": 224.0, "black": 64.0, "noise": 2.0}, "tuned": {"white": 226.0, "black": 26.0, "noise": 1.8}}});
+    let note = |r| crate::ui::camera_optimizer_view::CameraOptimizerPage::review_note(&oneclick::JobView { name: "optimize".into(), result: r, ..Default::default() });
+    let n = note(json!({"a": cam(true), "b": cam(true)}));
+    assert!(n.ends_with("contrast +25 %, picture noise -10 %."), "{}", n);
+    assert!(note(json!({"a": cam(true), "b": cam(false)})).contains("not recognized"));
+    // a result without a comparison (nothing measured) has no such line
+    assert!(!note(json!({"a": {"mjpeg_q": 20, "resolution": "1280x960"}})).contains('%'));
 }

@@ -1,24 +1,16 @@
-//! Automatic calibration of one camera for a new setup (needs exclusive access: stop Autodarts first).
+//! Automatic calibration of the cameras for a new setup (needs exclusive access: stop Autodarts first).
 //!
-//! Strategy for the HBV OV2710 (all measured on a 3-camera HBV rig):
-//!   * Exposure is sensor-referred: the OV2710 output saturates at a fixed level (~145 DN at digital gain 0).
-//!     The best picture uses the longest exposure the frame rate allows with analog gain 1x, as long as the
-//!     white sisal stays at ~92 % of that ceiling. Brightness is then raised with the ISP's digital gain
-//!     (UVC `gain`) until the white segments hit a common target -> all cameras end up matched.
-//!   * Only if the scene is too dark at the longest exposure is sensor analog gain added.
-//!   * Flicker: if a short exposure shows frame-to-frame brightness changes, exposure is quantised to the mains
-//!     half-period (10 ms for 50 Hz, 8.33 ms for 60 Hz; the better one is detected).
-//!   * MJPEG Q is chosen by a bandwidth check over all cameras (calibrate_all).
-//!   * Measuring runs at MEASURE_Q, never at the Q the camera happens to hold.
+//! One camera (calibrate): a stream is opened (Session) and the picture is tuned against the board (tune.rs). Only the
+//! OV2710 has an exposure search of its own (ov2710_exposure): its output saturates at a fixed level (~145 DN at
+//! digital gain 0), so the longest exposure that keeps the white sisal at ~92 % of that is taken at analog gain 1x and
+//! the ISP's digital gain (UVC `gain`) then brings the white fields to the common target.
 //!
-//! Other models (calibrate_generic, e.g. HBV OV9732, which has no UVC gain): the longest exposure the frame rate
-//! allows (quantised against flicker) at gain 1x, shortened while the white sisal is above the target; then the
-//! model's gain (sensor analog gain, models.rs) raises the white level to the common target. Without the
-//! extension unit (unconfirmed model or unknown firmware) only the exposure is set. The MJPEG Q is only chosen
-//! where the firmware build has it mapped; elsewhere the camera keeps its own.
+//! All cameras (calibrate_all): one after the other, then the MJPEG Q by a bandwidth check over all of them together.
+//! The MJPEG Q is only chosen where the firmware build has it mapped; elsewhere the camera keeps its own.
 use super::capture::{burst, luma, START_DISCARD};
-use super::models::{self, Gain, Model};
+use super::models::{self, Gain};
 use super::settings::{apply_prestream, apply_streaming, frame_budget_kb, q_above, q_addr, q_levels, snapshot, Settings};
+use super::tune::{Fixed, Tuner};
 use super::v4l2::Camera;
 use super::xu::Xu;
 use super::{board, profiles};
@@ -32,7 +24,8 @@ use std::sync::{Arc, Mutex};
 pub const EXPOSURE_UNIT_S: f64 = 50e-6;
 pub const WHITE_FRACTION: f64 = 0.92;
 pub const WHITE_TARGET: f64 = 232.0;
-pub const TONE: [(&str, i64); 9] = [
+/// what the OV2710's own exposure search measures with
+const TONE: [(&str, i64); 9] = [
     ("sharpness", 10),
     ("gamma", 250),
     ("contrast", 34),
@@ -43,7 +36,6 @@ pub const TONE: [(&str, i64); 9] = [
     ("backlight_compensation", 0),
     ("exposure_dynamic_framerate", 0),
 ];
-pub const SHARPEN: i64 = 30;
 pub const DEFAULT_Q: i64 = 5;
 pub const MEASURE_Q: i64 = 8;
 pub const FLICKER_CV: f64 = 0.03;
@@ -224,11 +216,13 @@ pub struct Session<'a> {
     pub device: String,
     w: u32,
     h: u32,
+    fps: u32,
     log: Log<'a>,
     pub cam: Camera,
     pub xu: Xu,
     pub homography: Option<Mat>,
-    mask: Vec<bool>,
+    /// board area: Autodarts' calibration, else a central ellipse
+    pub mask: Vec<bool>,
     pub q_before: Option<i64>,
     pub q: Option<i64>,
 }
@@ -265,7 +259,7 @@ impl<'a> Session<'a> {
                     .collect()
             }
         };
-        Ok(Session { device: device.into(), w: width, h: height, log, cam, xu, homography: hm, mask, q_before, q })
+        Ok(Session { device: device.into(), w: width, h: height, fps, log, cam, xu, homography: hm, mask, q_before, q })
     }
 
     pub fn apply(&mut self, s: &Settings, settle: usize) -> io::Result<()> {
@@ -274,11 +268,30 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn frames(&mut self, n: usize) -> Result<Vec<Img>, CalError> {
+    /// `n` complete frames in colour, with the settings as they are.
+    pub fn color(&mut self, n: usize) -> Result<Vec<Mat>, CalError> {
         let b = burst(&mut self.cam, n, 0, 2.0, 0)?;
         PREVIEW.set(Some(&self.device), None, Some(&b.frames.last().unwrap().data));
+        Ok(b.decode()?)
+    }
+
+    /// Restart the stream with the next coarser MJPEG Q (all running settings have to be written again after it).
+    /// False: the camera is at its coarsest already or keeps its own Q.
+    pub fn coarser(&mut self, log: Log) -> io::Result<bool> {
+        let Some(q) = self.q else { return Ok(false) };
+        let next = q_above(q_levels(&self.xu), q, 1);
+        if next <= q {
+            return Ok(false);
+        }
+        log(&format!("  frames too big for the camera at Q{}: measuring at Q{}", q, next));
+        self.cam.stop()?;
+        self.q = start_clean(&mut self.cam, &self.xu, Some(next), self.w, self.h, self.fps, log)?;
+        Ok(true)
+    }
+
+    fn frames(&mut self, n: usize) -> Result<Vec<Img>, CalError> {
         let mut out = Vec::new();
-        for f in b.decode()? {
+        for f in self.color(n)? {
             out.push(Img { data: mat_to_vec(&luma(&f)?)? });
         }
         Ok(out)
@@ -332,7 +345,7 @@ impl<'a> Session<'a> {
     }
 
     /// Mean brightness of each of `n` frames.
-    fn frame_means(&mut self, n: usize) -> Result<Vec<f64>, CalError> {
+    pub fn frame_means(&mut self, n: usize) -> Result<Vec<f64>, CalError> {
         Ok(self
             .frames(n)?
             .iter()
@@ -344,7 +357,7 @@ impl<'a> Session<'a> {
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         let _ = self.cam.stop();
-        let _ = (self.w, self.h, self.log);
+        let _ = self.log;
     }
 }
 
@@ -396,46 +409,19 @@ fn detect_flicker(ses: &mut Session, base: &Settings) -> Result<Value, CalError>
     Ok(res)
 }
 
-/// `previous`: the camera's state before the optimization, if it already holds an earlier attempt's settings.
-pub fn calibrate(
-    device: &str,
-    fps: u32,
-    width: u32,
-    height: u32,
-    q: Option<i64>,
-    log: Log,
-    previous: Option<&Settings>,
-) -> Result<CalResult, CalError> {
-    let t0 = std::time::Instant::now();
-    let model = models::of_device(device);
-    let hidden = hidden_for(device);
-    if !(hidden && model.map(|m| m.gain == Gain::Uvc).unwrap_or(false)) {
-        return calibrate_generic(device, fps, width, height, q, log, previous, model, hidden);
-    }
-    let q = q.unwrap_or(DEFAULT_Q);
+/// The OV2710's own exposure search, in the (near-)linear domain: gamma at its minimum, no digital gain.
+fn ov2710_exposure(ses: &mut Session, fps: u32, log: Log) -> Result<Fixed, CalError> {
     let mut base_pairs = vec![("auto_exposure", 1), ("power_line_frequency", 1), ("gain", 0)];
     base_pairs.extend_from_slice(&TONE);
     let base = uvc_sensor(&base_pairs, &[(0x350B, 0)]);
-    let mut ses = Session::open(device, width, height, fps, log, true)?;
-    let before = match previous {
-        None => {
-            let mut b = snapshot(&ses.cam, Some(&ses.xu), width);
-            b.mjpeg_q = ses.q_before;
-            b
-        }
-        Some(p) => p.clone(),
-    };
-    PREVIEW.set(Some(device), Some("Checking the light for flicker (short exposure, grainy on purpose)"), None);
     ses.apply(&base.merged(&uvc(&[("exposure_time_absolute", 300)])), 8)?;
-    let fl = detect_flicker(&mut ses, &base)?;
-    log(&format!("  flicker: {}", fl));
+    let fl = detect_flicker(ses, &base)?;
     let emax = exposure_max(fps);
     let step = fl["step"].as_i64().unwrap_or(1);
     let quant = |e: i64| -> i64 {
         let e = e.min(emax);
         if step > 1 { step.max((e / step) * step) } else { e.max(2) }
     };
-    // Exposure search in the (near-)linear domain: gamma at its minimum, no digital gain.
     let lin = base.merged(&uvc(&[("gamma", LINEAR_GAMMA)]));
     // sensor ceiling: deliberately saturate (analog 2x, longest exposure)
     PREVIEW.set(None, Some("Measuring the sensor limit (overexposed on purpose)"), None);
@@ -463,76 +449,19 @@ pub fn calibrate(
         }
         (lo * unit, 0)
     };
-    let sharp = TONE[0].1 + SHARPEN;
-    let mut s = base.merged(&uvc_sensor(&[("exposure_time_absolute", exp), ("sharpness", sharp)], &[(0x350B, acode)]));
-    ses.apply(&lin.merged(&uvc_sensor(&[("exposure_time_absolute", exp)], &[(0x350B, acode)])), 8)?;
-    let w_sensor = ses.white_level(6)?;
     log(&format!(
-        "  ceiling={:.1} DN (linear)  white@max exposure={:.1}  -> exposure {} ({:.1} ms), analog {:.2}x -> white {:.1} DN ({:.0} % of ceiling)",
+        "  ceiling={:.1} DN (linear)  white@max exposure={:.1}  -> exposure {} ({:.1} ms), analog {:.2}x",
         ceiling,
         w_max,
         exp,
         exp as f64 * EXPOSURE_UNIT_S * 1000.0,
-        analog_gain(acode),
-        w_sensor,
-        100.0 * w_sensor / ceiling
+        analog_gain(acode)
     ));
-    // digital gain: bisection to the common white target
-    PREVIEW.set(None, Some("Matching the brightness"), None);
-    let (mut lo, mut hi) = (0i64, 128i64);
-    for _ in 0..7 {
-        let mid = (lo + hi) / 2;
-        ses.apply(&s.merged(&uvc(&[("gain", mid)])), 6)?;
-        if ses.white_level(6)? < WHITE_TARGET {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let gain = lo;
-    s = s.merged(&Settings { mjpeg_q: Some(q), ..uvc(&[("gain", gain)]) });
-    ses.apply(&s, 8)?;
-    PREVIEW.set(None, Some("Calibrated"), None);
-    let st = ses.stats(10)?;
-    log(&format!(
-        "  digital gain {} -> white {:.1} black {:.1} mean {:.1} tnoise {:.2}",
-        gain, st["white"], st["black"], st["mean"], st["tnoise"]
-    ));
-    let has_h = ses.homography.is_some();
-    drop(ses);
-    let r1 = |v: f64| (v * 10.0).round() / 10.0;
-    let r2 = |v: f64| (v * 100.0).round() / 100.0;
-    let meta = json!({
-        "fps": fps,
-        "resolution": format!("{}x{}", width, height),
-        "ceiling": r1(ceiling),
-        "white_sensor": r1(w_sensor),
-        "reference": st.iter().map(|(k, v)| (k.clone(), json!(r2(*v)))).collect::<serde_json::Map<_, _>>(),
-        "flicker": fl,
-        "calibrated": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-        "seconds": r1(t0.elapsed().as_secs_f64()),
-        "previous": before.to_json(),
-        "board_homography": has_h,
-        "model": models::OV2710.key,
-        "strategy": "exposure, digital gain",
-    });
-    Ok(CalResult { settings: s, meta })
+    Ok(Fixed { exposure: exp, sensor: (0x350B, acode), flicker: fl })
 }
 
-/// Settings for this camera: only controls it has, each clamped to its range.
-fn fit_controls(cam: &Camera, pairs: &[(&str, i64)]) -> Settings {
-    let mut s = Settings::default();
-    for (k, v) in pairs {
-        if let Ok(q) = cam.query(k) {
-            s.uvc.insert(k.to_string(), (*v).clamp(q.min as i64, q.max as i64));
-        }
-    }
-    s
-}
-
-/// Exposure first, then the model's gain (see the module doc). `model` None: standard controls only.
-#[allow(clippy::too_many_arguments)]
-fn calibrate_generic(
+/// Calibrate one camera. `previous`: its state before the optimization, if it already holds an earlier attempt's settings.
+pub fn calibrate(
     device: &str,
     fps: u32,
     width: u32,
@@ -540,12 +469,11 @@ fn calibrate_generic(
     q: Option<i64>,
     log: Log,
     previous: Option<&Settings>,
-    model: Option<&'static Model>,
-    hidden: bool,
 ) -> Result<CalResult, CalError> {
     let t0 = std::time::Instant::now();
-    let unit_s = model.map(|m| m.exposure_unit(height)).unwrap_or(100e-6);
-    let units = |s: f64| (s / unit_s).round() as i64;
+    let model = models::of_device(device);
+    let hidden = hidden_for(device);
+    let ov2710 = hidden && model.map(|m| m.gain == Gain::Uvc).unwrap_or(false);
     let mut ses = Session::open(device, width, height, fps, log, hidden)?;
     let q = if ses.q.is_some() { q } else { None };
     let before = match previous {
@@ -558,158 +486,50 @@ fn calibrate_generic(
         }
         Some(p) => p.clone(),
     };
-    // the brightness knob after the exposure: sensor gain (extension unit) or the UVC gain control
-    let sensor_gain = match model.map(|m| m.gain) {
-        Some(Gain::Sensor { reg, unity, max }) if hidden => Some((reg, unity, max)),
+    let r = Tuner::new(&mut ses, log, model, hidden, fps, height)?.run(|ses| if ov2710 { ov2710_exposure(ses, fps, log).map(Some) } else { Ok(None) })?;
+    PREVIEW.set(None, Some("Calibrated"), None);
+    let st = ses.stats(10)?; // what the live view compares with later
+    let mut s = r.settings;
+    if q.is_some() {
+        s.mjpeg_q = q;
+    }
+    let unit_s = model.map(|m| m.exposure_unit(height)).unwrap_or(100e-6);
+    // times 1x, where the model's gain steps are known
+    let gain = match (model.map(|m| m.gain), r.gain) {
+        (Some(Gain::Sensor { unity, .. }), Some(c)) if hidden => Some(c as f64 / unity as f64),
+        (Some(Gain::UvcScaled { unity, per_x }), Some(c)) => Some(1.0 + (c - unity) as f64 / per_x),
         _ => None,
     };
-    let uvc_gain = if sensor_gain.is_none() { ses.cam.query("gain").ok() } else { None };
-    let gain_at = |rel: f64| -> Settings {
-        if let Some((reg, unity, max)) = sensor_gain {
-            let mut s = Settings::default();
-            s.sensor.insert(reg, ((unity as f64 * rel).round() as i64).clamp(unity, max));
-            s
-        } else if let (Some(g), Some(Gain::UvcScaled { unity, per_x })) = (uvc_gain, model.map(|m| m.gain)) {
-            uvc(&[("gain", ((unity as f64 + per_x * (rel - 1.0)).round() as i64).clamp(unity.max(g.min as i64), g.max as i64))])
-        } else if let Some(g) = uvc_gain {
-            uvc(&[("gain", (g.min as f64 + (g.max - g.min) as f64 * (rel - 1.0) / 15.0).round() as i64)])
-        } else {
-            Settings::default()
-        }
-    };
-    let mut pairs = vec![("auto_exposure", 1), ("power_line_frequency", 1)];
-    pairs.extend_from_slice(&TONE);
-    let sharp = TONE[0].1 + SHARPEN;
-    pairs.push(("sharpness", sharp));
-    let base = fit_controls(&ses.cam, &pairs).merged(&gain_at(1.0));
-    let exp_ctrl = ses.cam.query("exposure_time_absolute")?;
-    let (emin, emax) = (exp_ctrl.min.max(1) as i64, (units(0.98 / fps as f64)).min(exp_ctrl.max as i64));
-    let exp = |e: i64| uvc(&[("exposure_time_absolute", e.clamp(emin, emax))]);
-
-    PREVIEW.set(Some(device), Some("Checking the light for flicker (short exposure, grainy on purpose)"), None);
-    ses.apply(&base.merged(&exp(units(0.015))), 8)?;
-    let cv_at = |ses: &mut Session, e: i64, g: &Settings| -> Result<f64, CalError> {
-        ses.apply(&base.merged(&exp(e)).merged(g), 4)?;
-        let fm = ses.frame_means(45)?;
-        let mu = fm.iter().sum::<f64>() / fm.len() as f64;
-        let sd = (fm.iter().map(|v| (v - mu).powi(2)).sum::<f64>() / fm.len() as f64).sqrt();
-        Ok(sd / mu.max(1e-3))
-    };
-    let round4 = |v: f64| (v * 10000.0).round() / 10000.0;
-    let cv = cv_at(&mut ses, units(0.001), &gain_at(8.0))?;
-    let mut fl = json!({"flicker_cv_1ms": round4(cv), "flicker": cv > FLICKER_CV, "step": 1});
-    if cv > FLICKER_CV {
-        let cv50 = cv_at(&mut ses, units(0.01), &gain_at(4.0))?;
-        let cv60 = cv_at(&mut ses, units(1.0 / 120.0), &gain_at(4.0))?;
-        fl["cv_10ms"] = json!(round4(cv50));
-        fl["cv_8ms"] = json!(round4(cv60));
-        let hz = if cv50 <= cv60 { 50 } else { 60 };
-        fl["mains_hz"] = json!(hz);
-        fl["step"] = json!(units(1.0 / (2.0 * hz as f64)));
-    }
-    log(&format!("  flicker: {}", fl));
-    let step = fl["step"].as_i64().unwrap_or(1).max(1);
-    let quant = |e: i64| -> i64 {
-        let e = e.min(emax);
-        if step > 1 { step.max((e / step) * step).min(emax.max(step)) } else { e.max(emin) }
-    };
-    // exposure: the longest (quantised) one that keeps the white at or below the target at gain 1x
-    PREVIEW.set(None, Some("Searching the exposure"), None);
-    ses.apply(&base.merged(&exp(quant(emax))), 8)?;
-    let w_max = ses.white_level(6)?;
-    let e = if w_max <= WHITE_TARGET {
-        quant(emax)
-    } else {
-        let unit = if step > 1 { step } else { units(0.0002).max(1) };
-        let (mut lo, mut hi) = (1i64, (quant(emax) / unit).max(1));
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2;
-            ses.apply(&base.merged(&exp(mid * unit)), 5)?;
-            if ses.white_level(6)? <= WHITE_TARGET {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        (lo * unit).clamp(emin, emax)
-    };
-    let mut s = base.merged(&exp(e));
-    ses.apply(&s, 8)?;
-    let w_exp = ses.white_level(6)?;
-    // gain: bisection to the common white target
-    let mut rel = 1.0;
-    let knob = if let Some((_, unity, max)) = sensor_gain {
-        Some((1.0, max as f64 / unity as f64))
-    } else {
-        uvc_gain.map(|g| match model.map(|m| m.gain) {
-            Some(Gain::UvcScaled { unity, per_x }) => (1.0, 1.0 + (g.max as f64 - unity as f64).max(0.0) / per_x),
-            _ => (1.0, 16.0),
-        })
-    };
-    if let Some((mut lo, mut hi)) = knob {
-        PREVIEW.set(None, Some("Matching the brightness"), None);
-        let g_hi = gain_at(hi);
-        ses.apply(&s.merged(&g_hi), 6)?;
-        if ses.white_level(6)? < WHITE_TARGET {
-            lo = hi; // too dark even at the highest gain: take it
-        } else {
-            for _ in 0..8 {
-                let mid = (lo + hi) / 2.0;
-                ses.apply(&s.merged(&gain_at(mid)), 6)?;
-                if ses.white_level(6)? < WHITE_TARGET {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
-        }
-        rel = lo;
-        s = s.merged(&gain_at(rel));
-    }
-    if let Some(q) = q {
-        s.mjpeg_q = Some(q);
-    }
-    ses.apply(&s, 8)?;
-    PREVIEW.set(None, Some("Calibrated"), None);
-    let st = ses.stats(10)?;
-    let gain_label = match sensor_gain {
-        Some((reg, _, _)) => format!("sensor gain {:.2}x (0x{:04X}={:#04x})", rel, reg, s.sensor.get(&reg).copied().unwrap_or(0)),
-        None if uvc_gain.is_some() => format!("gain {}", s.uvc.get("gain").copied().unwrap_or(0)),
-        None => "no gain control".into(),
-    };
     log(&format!(
-        "  exposure {} ({:.1} ms), white {:.1} at gain 1x -> {} -> white {:.1} black {:.1} mean {:.1} tnoise {:.2}",
-        e,
-        e as f64 * unit_s * 1000.0,
-        w_exp,
-        gain_label,
+        "  exposure {} ({:.1} ms), gain {} -> white {:.1} black {:.1} mean {:.1} tnoise {:.2}",
+        r.exposure,
+        r.exposure as f64 * unit_s * 1000.0,
+        gain.map(|g| format!("{:.2}x", g)).or(r.gain.map(|g| g.to_string())).unwrap_or("fixed".into()),
         st["white"],
         st["black"],
         st["mean"],
         st["tnoise"]
     ));
-    let has_h = ses.homography.is_some();
-    drop(ses);
     let r1 = |v: f64| (v * 10.0).round() / 10.0;
     let r2 = |v: f64| (v * 100.0).round() / 100.0;
     let mut meta = json!({
         "fps": fps,
         "resolution": format!("{}x{}", width, height),
-        "ceiling": null,
-        "white_sensor": r1(w_exp),
+        "white_target": r1(st["white"]),
         "reference": st.iter().map(|(k, v)| (k.clone(), json!(r2(*v)))).collect::<serde_json::Map<_, _>>(),
-        "flicker": fl,
+        "flicker": r.flicker,
         "calibrated": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         "seconds": r1(t0.elapsed().as_secs_f64()),
         "previous": before.to_json(),
-        "board_homography": has_h,
+        "board_homography": ses.homography.is_some(),
         "model": model.map(|m| m.key),
-        "strategy": if sensor_gain.is_some() { "exposure, sensor gain" } else if uvc_gain.is_some() { "exposure, gain" } else { "exposure only" },
-        "gain": r2(rel),
+        "strategy": "board",
+        "gain": gain.map(r2),
+        "picture": r.meta,
     });
-    if st["white"] < WHITE_TARGET - 15.0 {
-        meta["white_short"] = json!({"white": r1(st["white"]), "target": WHITE_TARGET});
-        log(&format!("  the board stays darker than the target ({:.0} of {:.0}): more light would help", st["white"], WHITE_TARGET));
+    if let Some((white, target)) = r.short {
+        meta["white_short"] = json!({"white": r1(white), "target": r1(target)});
+        log(&format!("  the board stays darker than the target ({:.0} of {:.0}): more light would help", white, target));
     }
     Ok(CalResult { settings: s, meta })
 }
@@ -752,7 +572,7 @@ pub fn calibrate_all(
     let log = o.log;
     let mut results: BTreeMap<String, CalResult> = BTreeMap::new();
     for d in devices {
-        (o.step)(&format!("Calibrating exposure and gain: port {}", port_no(d)));
+        (o.step)(&format!("Tuning the picture on the board: port {}", port_no(d)));
         log(&format!("calibrating {}", d));
         let q0 = if q_capable(d, o.width) { Some(first_q(d)) } else { None };
         match calibrate(d, o.fps, o.width, o.height, q0, log, previous.get(d)) {
@@ -816,7 +636,13 @@ pub fn calibrate_all(
             o.fps,
             o.check_s
         ));
-        let (mut ok, mut why) = check_bandwidth(&results, Some(q), o.width, o.height, o.fps, o.check_s, log)?;
+        // a level that is too much shows it within seconds
+        let (mut ok, mut why) = check_bandwidth(&results, Some(q), o.width, o.height, o.fps, 3.0, log)?;
+        if ok {
+            let r = check_bandwidth(&results, Some(q), o.width, o.height, o.fps, o.check_s, log)?;
+            ok = r.0;
+            why = r.1;
+        }
         if ok {
             (o.step)(&format!("Confirming level {} ({:.0} s)", q, o.confirm_s));
             log(&format!("  Q{} clean; confirming for {:.0} s", q, o.confirm_s));

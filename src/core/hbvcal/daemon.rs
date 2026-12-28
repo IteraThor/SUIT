@@ -8,14 +8,15 @@
 //! Per camera with a saved profile (matched by USB port; a profile made for another camera model is not applied):
 //!   * HBV camera with hidden layers (optimized), only after the user confirmed HBV cameras:
 //!     - as soon as the device appears: unlock + write the MJPEG Q byte (before the stream starts)
-//!     - while it is streaming: if any UVC control or sensor register differs from the profile, re-apply all
+//!     - while it is streaming: if any UVC control, sensor register or white balance gain differs from the
+//!       profile, re-apply all
 //!     - frame overflow guard: if Autodarts runs detection but gets 0 fps from this camera for STALL_S, the saved
 //!       Q is raised two levels and written.
 //!   * any other profile (standard controls only): whenever a UVC control differs, re-apply the standard
 //!     controls. No extension-unit command is ever sent to these cameras.
 use super::autodarts::{autodarts_index, camera_fps, stream_size};
 use super::{models, profiles};
-use super::settings::{apply_prestream, apply_streaming, apply_uvc, inactive, q_above, q_addr, q_levels, Settings};
+use super::settings::{apply_prestream, apply_streaming, apply_uvc, auto_wb, inactive, q_above, q_addr, q_levels, Settings};
 use super::v4l2::{monotonic, Camera};
 use super::xu::Xu;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,6 +65,15 @@ pub fn differences(
         let have = xu.sensor_read(*reg)? as i64;
         if have != *want {
             diff.insert(format!("sensor 0x{:04X}", reg), (have, *want));
+        }
+    }
+    if let Some(w) = xu.model.and_then(|m| m.wb.as_ref()).filter(|w| !auto_wb(&s.uvc) && s.isp.contains_key(&w.gains)) {
+        let have = xu.mem_read(w.gains, 6)?;
+        for (i, h) in have.iter().enumerate() {
+            let want = s.isp.get(&(w.gains + i as u32)).copied().unwrap_or(*h as i64);
+            if *h as i64 != want {
+                diff.insert(format!("white balance 0x{:04X}", w.gains + i as u32), (*h as i64, want));
+            }
         }
     }
     Ok(diff)

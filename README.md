@@ -65,7 +65,7 @@ The Autodarts console in one page: sign in, start and stop, calibrate, and set u
 
 ### Camera Tools
 * **Camera Focus**: helps you turn each lens until it is sharp. A score and a sound tell you when you got it right, so you can focus while standing at the board. Also works [in the browser](https://iterathor.github.io/SUIT/) without installing anything.
-* **Camera Optimizer**: one click makes HBV cameras (OV2710, OV9732, IMX179) see darts better. It takes about 2 minutes, keeps the settings after restarts, and can be undone at any time.
+* **Camera Optimizer**: one click makes HBV cameras (OV2710, OV9732, IMX179, F2655HD) see darts better. It uses your board as the color chart to tune brightness, contrast, colors and sharpness, and falls back to the camera's own look where that does not improve it. It takes about 4 minutes, keeps the settings after restarts, and can be undone at any time.
 * **Camera Controls**: a live view and every setting of each camera. Save settings as presets (for example day and evening) and load them with one tap.
 
 <p align="center">

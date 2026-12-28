@@ -42,7 +42,7 @@ pub const OP_SENSOR_WRITE: (u8, u8) = (0x00, 0x8A);
 pub const UNLOCK_ADDR: u32 = 0xF7F7;
 pub const UNLOCK_DATA: [u8; 2] = [0x15, 0x08];
 const MAGIC: &[u8; 8] = b"REALSIL\0";
-const LOCKED_CODE_MASKS: [u8; 3] = [0x00, 0x21, 0x0D];
+const LOCKED_CODE_MASKS: [u8; 4] = [0x00, 0x21, 0x0D, 0x11];
 
 pub fn xu_err(errno: i32, msg: String) -> io::Error {
     if errno != 0 {
@@ -285,7 +285,11 @@ impl Xu {
 
     /// Write one sensor register (camera must be streaming).
     pub fn sensor_write(&self, reg: u32, value: u8) -> io::Result<()> {
-        self.write(OP_SENSOR_WRITE, &[value, 0], reg)
+        self.write(OP_SENSOR_WRITE, &[value, 0], reg)?;
+        match self.model.and_then(|m| m.sensor_apply) {
+            Some((r, v)) => self.write(OP_SENSOR_WRITE, &[v, 0], r),
+            None => Ok(()),
+        }
     }
 }
 

@@ -5,6 +5,8 @@
 //! memory, and per firmware build the tuning-lock flag and the MJPEG quality (Q) bytes in XDATA.
 //!
 //! A model with no verified build runs in standard mode: UVC controls only, no extension-unit command.
+use std::collections::BTreeMap;
+
 /// How the optimizer raises brightness after the exposure is set.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gain {
@@ -31,7 +33,7 @@ pub struct Build {
     pub q_slots: &'static [(&'static str, u32, i64)],
     /// the Q steps the optimizer tries, least compression first; the last one is stock
     pub q_levels: &'static [i64],
-    /// Q the per-camera calibration measures at (its 8x-gain flicker probe makes the noisiest, largest frames)
+    /// Q the per-camera calibration measures at; it steps to coarser ones where frames get too big
     pub q_measure: i64,
     /// Q values a user may set (outside it the camera sends only broken frames or useless pictures)
     pub q_range: (i64, i64),
@@ -41,19 +43,51 @@ pub struct Build {
     pub frame_limit_kb: &'static [(u32, f64)],
 }
 
+/// White balance gains in the bridge's ISP (XDATA): the firmware writes them itself in auto white balance.
+#[derive(Debug)]
+pub struct WbRegs {
+    /// red, green, blue target gain, 16 bit each, low byte first, 0x100 = 1x
+    pub gains: u32,
+    /// how fast each channel moves to its target (3 bytes)
+    pub steps: u32,
+    /// (register, value) that starts it; reads back as 0
+    pub go: (u32, u8),
+}
+
+impl WbRegs {
+    /// Settings::isp entries for these red and blue gains.
+    pub fn settings(&self, r: i64, b: i64) -> BTreeMap<u32, i64> {
+        let mut m: BTreeMap<u32, i64> =
+            [r & 0xFF, r >> 8, 0, 1, b & 0xFF, b >> 8].into_iter().enumerate().map(|(i, v)| (self.gains + i as u32, v)).collect();
+        m.extend((0..3).map(|i| (self.steps + i, 0xFF)));
+        m.insert(self.go.0, self.go.1 as i64);
+        m
+    }
+    pub fn is_gain(&self, addr: u32) -> bool {
+        (self.gains..self.gains + 6).contains(&addr)
+    }
+    pub fn has(&self, addr: u32) -> bool {
+        self.is_gain(addr) || (self.steps..self.steps + 3).contains(&addr) || addr == self.go.0
+    }
+}
+
 #[derive(Debug)]
 pub struct Model {
     /// stored in profiles
     pub key: &'static str,
     pub name: &'static str,
     pub usb_ids: &'static [&'static str],
-    /// sensor ID registers (only readable while some process streams)
+    /// registers with a fixed value, the sensor ID where it can be read (only readable while some process streams)
     pub chip_id: [(u32, u8); 2],
     /// UVC exposure_time_absolute unit (measured)
     pub exposure_unit_s: f64,
     /// sensor modes with another line time than exposure_unit_s, by frame height
     pub exposure_unit_by_height: &'static [(u32, f64)],
     pub gain: Gain,
+    /// (register, value) written after every sensor register write: sensors that buffer writes until told to use them
+    pub sensor_apply: Option<(u32, u8)>,
+    /// None: not mapped, the camera's auto white balance stays on
+    pub wb: Option<WbRegs>,
     /// code addresses of the build string
     pub build_string_addrs: &'static [u32],
     pub builds: &'static [Build],
@@ -67,6 +101,8 @@ pub static OV2710: Model = Model {
     exposure_unit_s: 50e-6,
     exposure_unit_by_height: &[],
     gain: Gain::Uvc,
+    sensor_apply: None,
+    wb: None,
     build_string_addrs: &[0x1D10, 0x0FE4],
     builds: &[
         Build {
@@ -117,6 +153,8 @@ pub static OV9732: Model = Model {
     exposure_unit_s: 6.25e-6,
     exposure_unit_by_height: &[],
     gain: Gain::Sensor { reg: 0x350B, unity: 0x10, max: 0xFF },
+    sensor_apply: None,
+    wb: None,
     build_string_addrs: &[0x1868],
     builds: &[Build {
         date: "02/26/25",
@@ -152,11 +190,52 @@ pub static IMX179: Model = Model {
     exposure_unit_s: 1.0 / (30.0 * 1546.0),
     exposure_unit_by_height: &[(1080, 1.0 / (30.0 * 1860.0))],
     gain: Gain::UvcScaled { unity: 40, per_x: 71.0 },
+    sensor_apply: None,
+    wb: None,
     build_string_addrs: &[0x4874],
     builds: &[],
 };
 
-pub static MODELS: [&Model; 3] = [&OV2710, &OV9732, &IMX179];
+/// HBVCAM-F2655HD "Autodarts DIY Cam", 1V4 1024P board (Realtek RTS5829), firmware V0004. Measured 2026-12-27 on
+/// the camera, addresses checked in the firmware image:
+///   * the OV2710 unlock works (flag 0xD6CD); locked code reads are masked with 0x11.
+///   * at stream start the firmware copies one of three Q bytes (stream wider than 1280, wider than 640, smaller)
+///     to 0xD104 and rebuilds its tables from it (entry = base * Q >> 5), as on the OV9732.
+///   * the sensor has 8-bit registers in pages; the firmware leaves page 1 selected: exposure lines 0x03/0x04, gain
+///     0x24 (0x10 = 1x, linear, 0xF8 = 15.5x). A write counts only after 0x01 = 1. A UVC exposure write sets the
+///     gain back to 1x. The ID is on page 0, so two fixed page 1 registers tell whether the sensor is powered.
+///   * UVC exposure is in half lines at every size: 2488 clocks at 84 MHz = 29.6 us per line; 30 fps up to 2200.
+///   * contrast is neutral at 50 (the OV2710's 34 ends the output scale at 231 and lifts black to 17).
+///   * largest clean frames: 1024 lines 195 KB, 960 209 KB, 720 215 KB, 1920x1080 208 KB, 800x600 over 168 KB,
+///     640x480 104 KB.
+///
+/// Firmware V0003 (0bdc:0010) is left out: it does not hold 30 fps.
+pub static F2655HD: Model = Model {
+    key: "f2655hd",
+    name: "HBV F2655HD",
+    usb_ids: &["0bdc:0011"],
+    chip_id: [(0x16, 0x95), (0x18, 0xF3)],
+    exposure_unit_s: 2488.0 / 84e6 / 2.0,
+    exposure_unit_by_height: &[],
+    gain: Gain::Sensor { reg: 0x24, unity: 0x10, max: 0xF8 },
+    sensor_apply: Some((0x01, 1)),
+    // code 0x483F-0x48D3 (current gains at 0x827A); a stream start sets the ones of white_balance_temperature again
+    wb: Some(WbRegs { gains: 0x8270, steps: 0x8276, go: (0x8279, 0x80) }),
+    build_string_addrs: &[0x17C1],
+    builds: &[Build {
+        date: "12/21/26",
+        lock_flag: Some(0xD6CD),
+        build_addr: 0x17C1,
+        q_slots: &[("large", 0xD6ED, 36), ("mid", 0xD8FC, 30), ("small", 0xD793, 20)],
+        q_levels: &[8, 12, 16, 20, 23, 26, 30, 36],
+        q_measure: 23,
+        q_range: (5, 60),
+        q_committed: Some(0xD102),
+        frame_limit_kb: &[(1080, 208.0), (1024, 195.0), (960, 209.0), (720, 215.0), (600, 168.0), (480, 104.0)],
+    }],
+};
+
+pub static MODELS: [&Model; 4] = [&OV2710, &OV9732, &IMX179, &F2655HD];
 
 impl Model {
     pub fn build(&self, date: &str) -> Option<&'static Build> {

@@ -605,7 +605,7 @@ pub fn optimize(job: &Job, fps: u32, size: (u32, u32)) -> Result<()> {
                            "mjpeg_q": r.meta["mjpeg_q"], "resolution": size_label(size),
                            "resolution_change": size != ad_size, "pending": true,
                            "model": r.meta["model"], "strategy": r.meta["strategy"], "gain": r.meta["gain"],
-                           "white_short": r.meta.get("white_short").is_some()}),
+                           "white_short": r.meta.get("white_short").is_some(), "picture": r.meta["picture"]}),
                 )
             })
             .collect();

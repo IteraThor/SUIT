@@ -16,5 +16,6 @@ pub mod probe;
 pub mod profiles;
 pub mod service;
 pub mod settings;
+pub mod tune;
 pub mod v4l2;
 pub mod xu;
